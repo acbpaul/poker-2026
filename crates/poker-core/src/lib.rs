@@ -4,6 +4,7 @@ pub mod card;
 pub mod deck;
 pub mod eval;
 pub mod fast;
+pub mod hand;
 pub mod pot;
 
 /// A number of chips. Unsigned: no fractions, no negative stacks.
