@@ -723,7 +723,7 @@ impl Hand {
 mod tests {
     use super::*;
     use crate::card::parse_cards;
-    use crate::test_util::XorShift64;
+    use crate::test_util::{XorShift64, random_action};
 
     /// A dry board where no one makes a straight or flush.
     const BOARD: &str = "2c 7d 9h Js 3c";
@@ -1139,23 +1139,7 @@ mod tests {
             let mut hand = Hand::new(config, button, &stacks, deck).unwrap();
             let mut steps = 0;
             while let Some(legal) = hand.legal_actions() {
-                let mut options = Vec::new();
-                if legal.fold {
-                    options.push(Action::Fold);
-                }
-                if legal.check {
-                    options.push(Action::Check);
-                }
-                if legal.call.is_some() {
-                    options.push(Action::Call);
-                }
-                if let Some(range) = legal.raise {
-                    let span = (range.max_to - range.min_to) as usize;
-                    options.push(Action::RaiseTo(range.min_to + rng.below(span + 1) as Chips));
-                    options.push(Action::RaiseTo(range.max_to));
-                    options.push(Action::RaiseTo(range.min_to));
-                }
-                let pick = options[rng.below(options.len())];
+                let pick = random_action(&mut rng, &legal);
                 hand.apply(pick).expect("a legal action must be accepted");
                 steps += 1;
                 assert!(steps < 200, "hand did not terminate");

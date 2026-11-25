@@ -1,6 +1,8 @@
 //! Helpers shared by unit tests in several modules. Compiled only for tests.
 
+use crate::Chips;
 use crate::card::Card;
+use crate::hand::{Action, LegalActions};
 
 /// Calls `f` once for every way to choose K indices out of 0..n (in increasing order).
 /// `K` is a const generic: a number known at compile time, so the index
@@ -66,4 +68,27 @@ pub(crate) fn random_cards<const K: usize>(rng: &mut XorShift64) -> [Card; K] {
         deck.swap(i, j);
     }
     std::array::from_fn(|i| deck[i])
+}
+
+/// Picks a random legal action: any of fold/check/call, or a raise to the
+/// minimum, the maximum, or a random amount in between.
+pub(crate) fn random_action(rng: &mut XorShift64, legal: &LegalActions) -> Action {
+    let mut options = Vec::new();
+    if legal.fold {
+        options.push(Action::Fold);
+    }
+    if legal.check {
+        options.push(Action::Check);
+    }
+    if legal.call.is_some() {
+        options.push(Action::Call);
+    }
+    if let Some(range) = legal.raise {
+        let span = (range.max_to - range.min_to) as usize;
+        options.push(Action::RaiseTo(range.min_to + rng.below(span + 1) as Chips));
+        options.push(Action::RaiseTo(range.max_to));
+        options.push(Action::RaiseTo(range.min_to));
+    }
+    // Either fold or check is always legal, so there is always at least one option.
+    options[rng.below(options.len())]
 }
