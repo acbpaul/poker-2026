@@ -1,0 +1,9 @@
+[package]
+name = "poker-arena"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+poker-bots = { version = "0.1.0", path = "../poker-bots" }
+poker-core = { version = "0.1.0", path = "../poker-core" }
+rayon = "1.12.0"

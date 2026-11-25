@@ -1,2 +1,4 @@
 target/
 .vs/
+arena_pairs.csv
+arena_cash.csv

@@ -1,7 +1,7 @@
 //! A 52-card deck with deterministic, seedable shuffling.
 
 use rand_chacha::ChaCha8Rng;
-use rand_chacha::rand_core::{RngCore, SeedableRng};
+use rand_chacha::rand_core::{Rng, SeedableRng};
 
 use crate::card::Card;
 
@@ -18,7 +18,7 @@ pub struct Deck {
 /// so the smallest values would come up slightly more often (modulo bias).
 /// Instead we only accept outputs below the largest multiple of n that fits,
 /// and draw again otherwise. Rejections are astronomically rare for small n.
-fn random_below(rng: &mut impl RngCore, n: u64) -> u64 {
+fn random_below(rng: &mut impl Rng, n: u64) -> u64 {
     debug_assert!(n > 0);
     let limit = u64::MAX - (u64::MAX % n);
     loop {
@@ -35,7 +35,7 @@ impl Deck {
     /// We implement the shuffle ourselves (instead of calling a library's
     /// `shuffle`) so the algorithm can never change under us: the same seed
     /// must give the same deck forever, or old replays would break.
-    pub fn shuffled(rng: &mut impl RngCore) -> Deck {
+    pub fn shuffled(rng: &mut impl Rng) -> Deck {
         let mut cards: [Card; 52] =
             std::array::from_fn(|i| Card::from_index(i as u8).expect("index is below 52"));
         // Walk from the end: swap each position with a random earlier-or-equal one.
@@ -130,6 +130,19 @@ mod tests {
         }
         assert_eq!(deck.remaining(), 0);
         assert_eq!(deck.deal(), None);
+    }
+
+    /// The shuffle for a fixed seed must never change, or old replays break.
+    #[test]
+    fn golden_order_is_stable() {
+        let deck = Deck::from_seed(2026);
+        let first: Vec<String> = deck
+            .order()
+            .iter()
+            .take(10)
+            .map(|c| c.to_string())
+            .collect();
+        assert_eq!(first.join(" "), "Kd 7s 9c 8d 9s Qd 6h Kc 2h 3d");
     }
 
     #[test]

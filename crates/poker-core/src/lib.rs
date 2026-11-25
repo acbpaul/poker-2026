@@ -1,11 +1,14 @@
 //! Core poker types and hand evaluation.
 
+pub mod bot;
 pub mod card;
 pub mod deck;
 pub mod eval;
 pub mod fast;
 pub mod hand;
+pub mod observation;
 pub mod pot;
+pub mod rng;
 pub mod tournament;
 
 /// A number of chips. Unsigned: no fractions, no negative stacks.

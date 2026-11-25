@@ -301,6 +301,10 @@ impl Hand {
         self.button
     }
 
+    pub fn config(&self) -> HandConfig {
+        self.config
+    }
+
     pub fn small_blind_seat(&self) -> usize {
         self.sb_seat
     }

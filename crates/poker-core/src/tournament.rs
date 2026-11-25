@@ -292,16 +292,7 @@ fn validate(config: &TournamentConfig) -> Result<(), TournamentError> {
 // Seeds
 // ---------------------------------------------------------------------------
 
-/// splitmix64: a small, well-known integer mixer. We use it to turn
-/// (match seed, hand number) into well-spread, unrelated hand seeds.
-/// We own this code, so the mapping can never change under us.
-fn splitmix64(x: u64) -> u64 {
-    let x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = x;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
+use crate::rng::splitmix64;
 
 /// The deck seed for hand number `hand_number` (0-based) of a match.
 /// Because it depends only on these two numbers, any hand can be regenerated
