@@ -2,3 +2,5 @@ target/
 .vs/
 arena_pairs.csv
 arena_cash.csv
+data/equity169.partial
+data/equity169.csv

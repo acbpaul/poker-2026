@@ -1,0 +1,8 @@
+[package]
+name = "poker-solver"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+poker-core = { version = "0.1.0", path = "../poker-core" }
+rayon = "1.12.0"
