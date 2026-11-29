@@ -4,6 +4,13 @@ use poker_bots::{CallingStation, RandomBot, Shover, TightAggressive};
 use poker_core::bot::Bot;
 use poker_core::rng::splitmix64;
 
+use std::path::Path;
+use std::sync::Arc;
+
+use poker_bots::{PushFoldBot, PushFoldTables};
+
+use crate::error::ArenaError;
+
 /// Builds a brand-new bot from a seed. A factory (instead of one bot object)
 /// means every match starts with a clean slate, so no memory leaks between
 /// matches, and it can be shared safely across threads.
@@ -55,4 +62,28 @@ pub fn baseline_roster() -> Vec<Contestant> {
             Box::new(TightAggressive)
         }),
     ]
+}
+
+/// The four baseline bots plus the solved push/fold bot, whose strategy
+/// tables are read from `data_dir` (the two pushfold_ante_*.bin files).
+pub fn roster_with_push_fold(data_dir: &Path) -> Result<Vec<Contestant>, ArenaError> {
+    let tables =
+        Arc::new(PushFoldTables::load(data_dir).map_err(|e| ArenaError::Data(e.to_string()))?);
+    let mut roster = baseline_roster();
+    roster.push(Contestant::new("push-fold", move |seed| -> Box<dyn Bot> {
+        Box::new(PushFoldBot::new(Arc::clone(&tables), seed))
+    }));
+    Ok(roster)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_tables_are_reported_as_an_error() {
+        let result = roster_with_push_fold(Path::new("definitely/not/a/real/directory"));
+        assert!(matches!(result, Err(ArenaError::Data(_))));
+        assert_eq!(baseline_roster().len(), 4);
+    }
 }

@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 poker-core = { version = "0.1.0", path = "../poker-core" }
+poker-solver = { version = "0.1.0", path = "../poker-solver" }

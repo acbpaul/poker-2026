@@ -47,6 +47,7 @@ name = "poker-bots"
 version = "0.1.0"
 dependencies = [
  "poker-core",
+ "poker-solver",
 ]
 
 [[package]]

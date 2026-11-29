@@ -47,6 +47,8 @@ impl CashConfig {
 pub struct CashResult {
     pub bot_a: String,
     pub bot_b: String,
+    /// Starting stack of both players, in big blinds.
+    pub stack_bb: u64,
     pub deals: u64,
     pub bb_per_100: f64,
     /// Standard error of `bb_per_100`: the real value is within about
@@ -127,6 +129,7 @@ pub fn cash_duplicate(
     Ok(CashResult {
         bot_a: a.name().to_string(),
         bot_b: b.name().to_string(),
+        stack_bb: config.stack_bb,
         deals: config.deals,
         bb_per_100: stats.mean() / 2.0 * 100.0,
         std_error: stats.std_error() / 2.0 * 100.0,
@@ -160,10 +163,13 @@ pub fn cash_round_robin(
 }
 
 pub fn format_cash(results: &[CashResult]) -> String {
-    let mut out = String::from("Duplicate cash hands (100 big blinds deep): first bot's result\n");
+    let mut out = String::from(
+        "Duplicate cash hands: first bot's result (both start every hand with the stack shown)\n",
+    );
     for r in results {
         out.push_str(&format!(
-            "  {:<18} vs {:<18} {:>+8.1} +- {:>5.1} bb/100  ({} deals)\n",
+            "  {:>3} bb  {:<18} vs {:<18} {:>+8.1} +- {:>5.1} bb/100  ({} deals)\n",
+            r.stack_bb,
             r.bot_a,
             r.bot_b,
             r.bb_per_100,
@@ -176,11 +182,11 @@ pub fn format_cash(results: &[CashResult]) -> String {
 }
 
 pub fn cash_csv(results: &[CashResult]) -> String {
-    let mut out = String::from("bot_a,bot_b,deals,bb_per_100,std_error_bb_per_100\n");
+    let mut out = String::from("stack_bb,bot_a,bot_b,deals,bb_per_100,std_error_bb_per_100\n");
     for r in results {
         out.push_str(&format!(
-            "{},{},{},{:.4},{:.4}\n",
-            r.bot_a, r.bot_b, r.deals, r.bb_per_100, r.std_error
+            "{},{},{},{},{:.4},{:.4}\n",
+            r.stack_bb, r.bot_a, r.bot_b, r.deals, r.bb_per_100, r.std_error
         ));
     }
     out

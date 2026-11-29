@@ -9,6 +9,8 @@ pub enum ArenaError {
     /// A bot misbehaved (for example returned an illegal action).
     Play(PlayError),
     Engine(HandError),
+    /// A data file (such as the strategy tables) could not be read.
+    Data(String),
 }
 
 // Lets `?` turn a PlayError into an ArenaError automatically.
@@ -24,6 +26,7 @@ impl fmt::Display for ArenaError {
             ArenaError::InvalidConfig(why) => write!(f, "invalid arena config: {why}"),
             ArenaError::Play(e) => write!(f, "{e}"),
             ArenaError::Engine(e) => write!(f, "engine error: {e}"),
+            ArenaError::Data(why) => write!(f, "data error: {why}"),
         }
     }
 }
