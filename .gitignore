@@ -5,3 +5,5 @@ data/equity169.partial
 data/equity169.csv
 data/pushfold_*.csv
 runs/
+poker-usp/
+preflop*.txt
