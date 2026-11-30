@@ -32,7 +32,14 @@ fn arg<T: std::str::FromStr>(args: &[String], name: &str, default: T) -> T {
     match args.iter().position(|a| a == name) {
         Some(i) => args
             .get(i + 1)
-            .and_then(|v| v.replace(['_', ','], "").parse().ok())
+            // Try the text exactly as typed first (paths and words must stay
+            // untouched); only if that fails, drop digit separators so that
+            // 100_000_000 and 100,000,000 still work as numbers.
+            .and_then(|v| {
+                v.parse()
+                    .ok()
+                    .or_else(|| v.replace(['_', ','], "").parse().ok())
+            })
             .unwrap_or_else(|| {
                 eprintln!("bad or missing value for {name}");
                 std::process::exit(2)
