@@ -12,6 +12,7 @@
 //!   model later (chips -> tournament win probability) means changing one
 //!   game, never the solver.
 
+use crate::rng::SplitMix64;
 use std::fmt::Debug;
 use std::hash::Hash;
 
@@ -39,4 +40,16 @@ pub trait Game {
     fn apply(&self, s: &Self::State, i: usize) -> Self::State;
     /// What `player` knows at `s` (own private info plus public history).
     fn infoset(&self, s: &Self::State, player: usize) -> Self::Key;
+
+    /// Draw ONE chance outcome and return the state it leads to.
+    ///
+    /// The sampling solver calls this instead of listing every outcome. The
+    /// default goes through `chance_probs` and `apply`, which is fine for Kuhn
+    /// and Leduc. A game with a huge number of outcomes (a poker deal) overrides
+    /// it to sample directly and never has to enumerate them.
+    fn sample_chance(&self, s: &Self::State, rng: &mut SplitMix64) -> Self::State {
+        let probs = self.chance_probs(s);
+        let i = rng.sample(&probs);
+        self.apply(s, i)
+    }
 }

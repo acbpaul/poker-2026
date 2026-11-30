@@ -24,6 +24,12 @@ impl SplitMix64 {
         (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
     }
 
+    /// Uniform integer in 0..n (multiply-shift: no division, bias below 2^-53
+    /// for the small n used here).
+    pub fn next_below(&mut self, n: usize) -> usize {
+        ((self.next_u64() as u128 * n as u128) >> 64) as usize
+    }
+
     /// Index drawn from a discrete distribution. The last index absorbs any
     /// floating-point rounding left over, so this never goes out of range.
     pub fn sample(&mut self, probs: &[f64]) -> usize {
@@ -49,6 +55,18 @@ mod tests {
         for _ in 0..100 {
             assert_eq!(a.next_u64(), b.next_u64());
         }
+    }
+
+    #[test]
+    fn next_below_stays_in_range_and_covers_it() {
+        let mut rng = SplitMix64::new(3);
+        let mut seen = [false; 7];
+        for _ in 0..1000 {
+            let x = rng.next_below(7);
+            assert!(x < 7);
+            seen[x] = true;
+        }
+        assert!(seen.iter().all(|&s| s));
     }
 
     #[test]

@@ -1,0 +1,10 @@
+[package]
+name = "poker-holdem"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+poker-core = { path = "../poker-core" }
+poker-solver = { path = "../poker-solver" }
+poker-cfr = { path = "../poker-cfr" }
+poker-abstraction = { path = "../poker-abstraction" }
