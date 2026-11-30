@@ -69,6 +69,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "poker-holdem"
+version = "0.1.0"
+dependencies = [
+ "poker-abstraction",
+ "poker-cfr",
+ "poker-core",
+ "poker-solver",
+]
+
+[[package]]
 name = "poker-solver"
 version = "0.1.0"
 dependencies = [

@@ -14,18 +14,79 @@ use std::collections::HashMap;
 pub struct Mccfr<'g, G: Game> {
     game: &'g G,
     iteration: u64,
+    /// Own entries. With a `base`, these hold only what this run ADDED
+    /// (regret and strategy-sum increments) and the true value of an entry
+    /// is base + own.
     table: HashMap<G::Key, Entry>,
+    /// Read-only shared table of a parallel epoch (see train.rs). Workers read
+    /// it instead of copying it: copying a 50k-entry table costs as much as
+    /// 50 iterations, so a copy per worker per epoch would waste half the time.
+    base: Option<&'g HashMap<G::Key, Entry>>,
     rng: SplitMix64,
+    /// Draw the opening deal once per iteration and use it for BOTH
+    /// traversals (see `run`). On by default.
+    share_opening_chance: bool,
 }
 
 impl<'g, G: Game> Mccfr<'g, G> {
     pub fn new(game: &'g G, seed: u64) -> Self {
+        Self::with_table(game, HashMap::new(), seed)
+    }
+
+    /// Start from an existing table (resuming, or one worker of a parallel
+    /// epoch that begins from the shared table).
+    pub fn with_table(game: &'g G, table: HashMap<G::Key, Entry>, seed: u64) -> Self {
         Self {
             game,
             iteration: 0,
-            table: HashMap::new(),
+            table,
+            base: None,
             rng: SplitMix64::new(seed),
+            share_opening_chance: true,
         }
+    }
+
+    /// A run that reads `base` but records only its own increments. After
+    /// `run`, `into_table` returns exactly the delta to add to `base`. Its
+    /// `average_strategy` is NOT meaningful (it sees only the increments).
+    pub fn with_base(game: &'g G, base: &'g HashMap<G::Key, Entry>, seed: u64) -> Self {
+        let mut m = Self::with_table(game, HashMap::new(), seed);
+        m.base = Some(base);
+        m
+    }
+
+    /// Strategy from the current regrets (base + own increments), creating
+    /// our own entry for the infoset if needed.
+    fn current_strategy(&mut self, key: &G::Key, n: usize) -> Vec<f64> {
+        let base = self.base;
+        let own = self
+            .table
+            .entry(key.clone())
+            .or_insert_with(|| Entry::new(n));
+        match base.and_then(|b| b.get(key)) {
+            Some(b) => {
+                let total: Vec<f64> = b
+                    .regret
+                    .iter()
+                    .zip(&own.regret)
+                    .map(|(x, y)| x + y)
+                    .collect();
+                regret_matching(&total)
+            }
+            None => regret_matching(&own.regret),
+        }
+    }
+
+    pub fn set_share_opening_chance(&mut self, on: bool) {
+        self.share_opening_chance = on;
+    }
+
+    pub fn into_table(self) -> HashMap<G::Key, Entry> {
+        self.table
+    }
+
+    pub fn table(&self) -> &HashMap<G::Key, Entry> {
+        &self.table
     }
 
     pub fn iterations(&self) -> u64 {
@@ -36,10 +97,24 @@ impl<'g, G: Game> Mccfr<'g, G> {
         self.table.len()
     }
 
+    /// One iteration = one traversal per player.
+    ///
+    /// With `share_opening_chance` the chance nodes at the very start of the
+    /// game (the deal) are sampled once and both traversals use that deal.
+    /// Why: for poker, building the strength lists of a deal is the most
+    /// expensive part of an iteration, and sharing halves it. Each traversal
+    /// is still an unbiased sample for its own player; the two updates of an
+    /// iteration are merely correlated, which averages out.
     pub fn run(&mut self, iterations: u64) {
+        let game = self.game;
         for _ in 0..iterations {
             self.iteration += 1;
-            let root = self.game.root();
+            let mut root = game.root();
+            if self.share_opening_chance {
+                while game.kind(&root) == NodeKind::Chance {
+                    root = game.sample_chance(&root, &mut self.rng);
+                }
+            }
             for traverser in 0..2 {
                 self.sample(&root, traverser);
             }
@@ -53,20 +128,13 @@ impl<'g, G: Game> Mccfr<'g, G> {
         match game.kind(s) {
             NodeKind::Terminal => sign * game.utility(s),
             NodeKind::Chance => {
-                let probs = game.chance_probs(s);
-                let i = self.rng.sample(&probs);
-                self.sample(&game.apply(s, i), traverser)
+                let next = game.sample_chance(s, &mut self.rng);
+                self.sample(&next, traverser)
             }
             NodeKind::Player(p) => {
                 let n = game.action_count(s);
                 let key = game.infoset(s, p);
-                let strat = {
-                    let e = self
-                        .table
-                        .entry(key.clone())
-                        .or_insert_with(|| Entry::new(n));
-                    regret_matching(&e.regret)
-                };
+                let strat = self.current_strategy(&key, n);
                 if p == traverser {
                     let util: Vec<f64> = (0..n)
                         .map(|a| self.sample(&game.apply(s, a), traverser))

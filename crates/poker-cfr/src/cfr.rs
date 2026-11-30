@@ -22,7 +22,7 @@ pub enum Variant {
 }
 
 /// What we remember per information set.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub regret: Vec<f64>,
     pub strategy_sum: Vec<f64>,

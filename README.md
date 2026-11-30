@@ -82,6 +82,16 @@ seats from day one.
     2060): give code to run there, with expected runtime, progress output and checkpoints for long jobs.
     Use the sandbox only for light prototypes.
 
+14b. **Remind the user to commit and push after EVERY code iteration, and suggest the commit message.**
+    The user asked for this (they once forgot to commit a whole crate). Give the exact `git add` /
+    `git commit -m "..."` / `git push` lines, group commits by topic, and keep messages in the
+    imperative ("Add poker-holdem game for MCCFR").
+14c. Before handing over code that depends on `poker-core` or `poker-solver`, clone the public repo into a
+    scratch folder, copy the new crates in and run their tests against the user's real code (the sandbox
+    has no network for crates.io, so a crate that needs `rand_chacha` or `rayon` cannot be built there:
+    copy only the modules that need no external crates, as was done with `card.rs`, `eval.rs`, `fast.rs`
+    and `classes.rs`).
+
 ### Communication and learning
 15. Long technical discussions are fine when they carry substance. Avoid generic best-practice
     statements, motivational filler, shallow summaries and excessive certainty. Prefer concrete
@@ -99,7 +109,11 @@ seats from day one.
 ## 3. Environment
 
 - Windows, PowerShell, **VS Code** with the `rust-analyzer` extension. Git for Windows.
-- Project folder: `D:\poker` (Cargo workspace). GitHub repository: **private**.
+- Project folder: `D:\poker` (Cargo workspace). GitHub repository: **https://github.com/acbpaul/poker-2026**
+  (public since 2026-11-29). **Claude may read it** (for example `git clone` into a scratch folder, to compile
+  and test new code against the user's real files) **but must NEVER push or change anything there:** the
+  user updates the repository by hand, one commit at a time. What is on GitHub can lag behind the user's
+  PC; the user's reports (`git log`, test output) are the truth for what is committed.
 - Before every commit: `cargo fmt`, `cargo clippy --workspace`, `cargo test --workspace`.
 - `.gitignore` must contain `target/`, `.vs/`, `arena_*.csv`, `data/equity169.partial`,
   `data/equity169.csv`, `data/pushfold_*.csv`. **Committed data files:** `data/equity169.bin`,
@@ -128,12 +142,18 @@ D:\poker
     │   └── src: lib.rs baseline.rs heuristics.rs pushfold_bot.rs
     ├── poker-arena               # duplicate matches, round robin, CSV; also a program
     │   └── src: lib.rs main.rs contestant.rs duplicate.rs cash.rs stats.rs error.rs
-    └── poker-cfr                 # generic two-player zero-sum CFR toolkit (no dependencies)
-        └── src: lib.rs rng.rs game.rs cfr.rs mccfr.rs best_response.rs kuhn.rs leduc.rs
+    ├── poker-cfr                 # generic two-player zero-sum CFR toolkit (no dependencies)
+    │   └── src: lib.rs rng.rs game.rs cfr.rs mccfr.rs train.rs best_response.rs kuhn.rs leduc.rs
+    ├── poker-abstraction         # abstract betting tree, history key modes, hand buckets, draw flags
+    │   └── src: lib.rs betting.rs history.rs tree.rs draws.rs buckets.rs
+    │            bin/tree_stats.rs bin/show_bucket.rs
+    └── poker-holdem              # heads-up hold'em as a poker_cfr Game; training and inspection programs
+        └── src: lib.rs utility.rs game.rs checkpoint.rs
+                 bin/bench_mccfr.rs bin/train_holdem.rs bin/inspect_preflop.rs
 ```
 
 Dependencies: `poker-solver` -> `poker-core`; `poker-bots` -> `poker-core`, `poker-solver`;
-`poker-arena` -> `poker-core`, `poker-bots`. `poker-cfr` depends on nothing; the poker game for it (abstraction, tree) will live in a later crate or module that depends on `poker-core` and `poker-solver`.
+`poker-arena` -> `poker-core`, `poker-bots`. `poker-cfr` depends on nothing; `poker-abstraction` -> `poker-core`; `poker-holdem` -> `poker-core`, `poker-solver`, `poker-cfr`, `poker-abstraction`. All crates use only `std` apart from `rand_chacha` (`poker-core`) and `rayon` (`poker-solver`); parallel training uses `std::thread::scope`.
 
 ### Module summary (what exists and its contract)
 
@@ -211,7 +231,9 @@ cash hands at 10, 25 and 100 big blinds, and writes `arena_pairs_<chips>.csv` an
 **Test status (user-verified):** `poker-core` 72 passed + 5 ignored; `poker-bots` 17 passed (before step B, which added one test; count not recorded);
 `poker-arena` 15 passed; `poker-solver` all passing (count not recorded; its ignored tests are the
 published-anchor check, the preflop Monte Carlo comparison, the full orbit counts and the built-table
-integrity check). **Re-run `cargo test --workspace` at the start of the next session.**
+integrity check). `poker-cfr` 15, `poker-abstraction` 34, `poker-holdem` 13 passed in Claude's sandbox
+(against the real poker-core files; the user's counts are still to be confirmed).
+**Re-run `cargo test --workspace` at the start of the next session.**
 
 ## 5. Progress log (chronological)
 
@@ -270,6 +292,38 @@ integrity check). **Re-run `cargo test --workspace` at the start of the next ses
     CFR+ 0.00076 at 800, MCCFR-ES about 0.05 at 300,000. Decision: CFR+ is the full-traversal reference,
     external-sampling MCCFR the solver for poker. Rust tests: 10 in `poker-cfr` (verified by Claude in its
     sandbox; the user's count is still to be confirmed).
+14. **Stage 2a, betting tree (`poker-abstraction`).** Integer units (100 per big blind), equal starting
+    stacks, player 0 = small blind/button. Menu as designed; user confirmed four interpretation rules (a limp
+    gives the big blind the option to raise to 3 bb, counting as raise 1; the two-thirds rule uses the stack
+    behind before the action; facing an all-in only fold/call; "last aggressor" = last bettor on any earlier
+    street). **History key modes** (a switch, `HistoryMode`): `Full`, `PotAndAggressor` (default), `PotOnly`.
+    `StreetOnly` was dropped: merging across pot sizes gives one infoset different legal actions. Counts
+    (buckets 169/64/64/32): 25 bb Full 87,404 / PotAndAggressor 49,516 / PotOnly 27,372; 100 bb 227,948 /
+    92,524 / 48,876. Memory is NOT the constraint; the number of visits per infoset is.
+15. **Stage 2b, buckets (`poker-abstraction`).** Percentile of the hand among ALL pairs of cards not on the
+    board (1,176 / 1,128 / 1,081 holdings on flop / turn / river; hero's cards are not removed, so one sorted
+    list per board serves both players), ties at mid-rank, equal-width tiers; draw flags (flush, straight;
+    at least one hole card must take part; no draw if already at or above the draw's category; gutshots
+    count; wheel handled; none on the river). Bucket = tier x 4 + draw on flop/turn, tier on river,
+    `HandClass` index preflop. Verified against the user's real `fast::evaluate` (34 tests).
+16. **Stage 2c, the game (`poker-holdem`).** All nine cards dealt at the root (one chance node, sampled with
+    `Game::sample_chance`); later streets only reveal. Infoset key = (bucket, betting key). Utility is a
+    trait (`ChipUtility`, big blinds). First benchmark on the user's PC (i7-10750H): 1,920 it/s on one
+    thread, identical infoset counts to the sandbox (determinism across machines confirmed). Profile:
+    `BoardStrengths::new` (~60 us flop, ~35 us turn/river) dominates the iteration.
+17. **Stage 3, parallel training (`poker-cfr::train`, `poker-holdem` binaries).** Decisions: (A) both
+    traversals of an iteration share the opening deal (Leduc exploitability 0.0486 shared vs 0.0517 not
+    shared at 320k iterations: no harm); workers read the shared table and keep only their own increments
+    (copying a 50k-entry table cost as much as 50 iterations); epochs with a deterministic merge in logical
+    worker order, so a result depends on (logical workers, epoch length, seed) and NEVER on thread count;
+    resuming is bit-identical to never stopping (verified byte for byte). **Measured cost of staleness
+    (Leduc, the worst case: 288 infosets visited constantly), exploitability at 12.8M iterations:
+    sequential 0.0076; 16 workers x 20 iterations per epoch 0.0119; x 100 0.0228; x 500 0.0552.** Epoch size
+    therefore matters; defaults are 24 workers x 50 iterations. Whether poker (many sparsely visited infosets)
+    suffers less is untested; judge by arena (compare `--epoch-iters` settings and checkpoints).
+    Programs: `train_holdem` (checkpoints every 10 min to `latest.bin`, snapshots `ckpt_<iterations>.bin`,
+    progress line every 10 s with infosets and rarely-visited counts, STOP file, resume by rerunning),
+    `inspect_preflop` (action frequencies per node; `--all` for every hand class).
 
 ## 6. Arena results (500 pairs per matchup, 5000 cash deals, seed 2026)
 
@@ -364,11 +418,18 @@ Head-to-head play is noisy and non-transitive, so:
 
 ## 8. Roadmap and next steps
 
-### NEXT STEP: Stage 2, abstraction and betting-tree builder (design settled)
-Goal: a CFR bot to test in the arena against the existing bots. Order of work: (1) generic CFR core on
-Kuhn/Leduc [DONE]; (2) abstraction plus betting-tree builder, **printing the infoset count before any
-training**; (3) training program run on the user's PC (resumable, checkpoints, progress output, report of
-rarely visited infosets); (4) `CfrBot` with action translation; (5) arena evaluation; later the depth ladder.
+### NEXT STEP: run the first training on the user's PC, then Stage 4 (`CfrBot`)
+Done: stages 1, 2 and 3 (see the progress log). **Order from here:**
+1. The user trains the first blueprint (25 bb, no ante) with `train_holdem`; the first long run should be
+   short (a few million iterations) to check speed and the rarely-visited report with `--threads` at the
+   machine's thread count (12 on the i7-10750H), then the overnight run. Compare history modes
+   (`PotAndAggressor` vs `Full` vs `PotOnly`) by arena, not by argument.
+2. Stage 4: `CfrBot` (reads a checkpoint, maps the real hand and board to the bucket, maps real actions
+   to the abstract menu by pot fraction, samples from the average strategy; fallbacks for unseen infosets).
+3. Stage 5: arena evaluation with the success criteria below; then the depth ladder (one blueprint per band).
+Open items: which depth each band trains at (first: 25 bb in (10, 25]; then about 7 / 35 / 100 bb);
+the texture-movement ablation (names provisional: Surge/Hold/Fade, Ours/Theirs/Shared/Quiet);
+opponent modeling stays a separate layer outside the infoset key (see "Later").
 
 **Card abstraction (hybrid, "option 3").** Bucket = strength tier x draw flag. Strength tier = percentile of
 the hand among all possible hands on the current board. Draw flag = flush draw / straight draw / both /
@@ -393,8 +454,7 @@ size in pot-fraction terms.
 
 **Depth bands (user decision): one blueprint per band**: <= 10 bb, 10-25, 25-50, 50+. Representative training
 depth per band is still open; the first blueprint is 25 bb, no ante (the arena targets are 25 bb cash and
-500-chip tournaments, where the effective stack never exceeds 25 bb). Open: band edges (25 bb belongs to
-10-25), what depth the 50+ blueprint trains at (100 bb is the natural choice), how a real stack is mapped
+500-chip tournaments, where the effective stack never exceeds 25 bb). Band edges are closed at the top: (0, 10], (10, 25], (25, 50], (50, inf). Open: what depth the 50+ blueprint trains at (100 bb is the natural choice), how a real stack is mapped
 to a blueprint.
 User hypothesis to TEST, not assume: shorter bands play more permissively and 50+ closer to
 tight-aggressive. Claude's counter-hypothesis: heads-up equilibrium strategies get wider, not tighter, with
@@ -458,7 +518,7 @@ cargo run --release -p poker-arena -- 500 2026 5000                 # arena: pai
 1. Read this README fully. Do not rewrite finished modules; extend them.
 2. Ask the user to run and paste `git log --oneline`, `git status` and `cargo test --workspace`
    (confirm the `poker-solver` test count and that the push-fold bot and arena changes are committed).
-3. The next step is **Stage 2 of the CFR bot** (section 8; the design is settled, a few items are listed as
+3. The next step is the **first training run and Stage 4, `CfrBot`** (section 8; the design is settled, a few items are listed as
    open there): settle what is still open in one short message (alternatives, trade-offs, recommendation),
    then write the code in small testable pieces, following
    section 2 (prototype and verify in Python first where it makes sense; hand heavy computations to the
