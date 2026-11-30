@@ -115,9 +115,15 @@ seats from day one.
   user updates the repository by hand, one commit at a time. What is on GitHub can lag behind the user's
   PC; the user's reports (`git log`, test output) are the truth for what is committed.
 - Before every commit: `cargo fmt`, `cargo clippy --workspace`, `cargo test --workspace`.
-- `.gitignore` must contain `target/`, `.vs/`, `arena_*.csv`, `data/equity169.partial`,
+- `.gitignore` must contain `target/`, `.vs/`, `runs/` (training checkpoints), `arena_*.csv`, `data/equity169.partial`,
   `data/equity169.csv`, `data/pushfold_*.csv`. **Committed data files:** `data/equity169.bin`,
   `data/pushfold_ante_0.00.bin`, `data/pushfold_ante_0.10.bin` (all under 0.5 MB).
+- **Planned (user, 2026-11-30): a Claude project with access to the files in the folder**, so that debugging
+  sessions can read the real code and outputs directly instead of relying on pasted text. Rules that stay
+  in force: Claude reads freely but does NOT write into the repository folder or run git commands that
+  change it unless the user asks in that message; changed files are still delivered as attachments with the
+  exact path and action, and the user commits by hand. Large run folders (`runs/`) are git-ignored but can
+  be inspected with the `inspect_preflop` binary.
 - GPU: NVIDIA RTX 2060 Mobile (6 GB). Enough for modest Deep CFR networks; how to use it from Rust
   (`burn` or `tch`, versus training in PyTorch and keeping Rust for engine and solver) is **undecided**
   and deferred to the Deep CFR stage.
@@ -324,6 +330,20 @@ integrity check). `poker-cfr` 15, `poker-abstraction` 34, `poker-holdem` 13 pass
     Programs: `train_holdem` (checkpoints every 10 min to `latest.bin`, snapshots `ckpt_<iterations>.bin`,
     progress line every 10 s with infosets and rarely-visited counts, STOP file, resume by rerunning),
     `inspect_preflop` (action frequencies per node; `--all` for every hand class).
+18. **First long training run (25 bb, PotAndAggressor, 24 workers x 50 iterations, seed 2026).** 200,000,400
+    iterations in 12h05m on the i7-10750H (average 4,597 it/s; 6,242 it/s in an 8-minute test, so laptop
+    throttling cost about 26% over 12 hours). 49,500 infosets; only 511 (1.0%) visited fewer than 100 times
+    and 2,303 (4.6%) fewer than 1,000 (at 3M iterations: 3,772 and 17,260). Files: `runs/b25potagg/` (the
+    underscore was lost by an argument-parser bug in `train_holdem`, since fixed: the parser stripped `_`
+    from every value, paths included), `latest.bin` plus snapshots `ckpt_<iterations>.bin` every 10M.
+    Preflop summary (`inspect_preflop`, frequencies over all 1326 combos), 3M vs 200M iterations:
+    | node | action | 3M | 200M |
+    |---|---|---|---|
+    | small blind, first action | fold / limp / raise to 3 bb / all-in | 9.7 / 66.2 / 20.6 / 3.5 % | 2.5 / 83.2 / 13.8 / 0.5 % |
+    | big blind after a limp | check / raise to 3 bb / all-in | 61.9 / 18.6 / 19.5 % | 64.0 / 19.9 / 16.1 % |
+    | big blind facing the 3 bb open | fold / call / raise to 9 bb / all-in | 49.3 / 27.1 / 7.7 / 15.8 % | 48.6 / 31.1 / 5.9 / 14.5 % |
+    Reading (see the analysis below): the big blind nodes barely moved between 3M and 200M iterations
+    (at most 4 points), while the small blind's first decision kept drifting toward limping (17 points).
 
 ## 6. Arena results (500 pairs per matchup, 5000 cash deals, seed 2026)
 
@@ -405,6 +425,35 @@ indistinguishable). At 20 and 10 bb the two push-fold bots are even (50.3% and 5
   wins fewer tournaments). All-in play adds variance, and the chance of winning every chip depends on the
   edge relative to the variance. Test: deferred option A.
 
+## 6b. First blueprint: analysis and hypotheses (facts first, then guesses)
+
+**Facts (measured):**
+- The small blind limps 83% of its hands at 25 bb and raises to 3 bb only 13.8%; it almost never folds (2.5%)
+  or shoves (0.5%). The big blind folds 48.6% of its hands against a 3 bb open.
+- The big blind nodes were nearly the same at 3M and 200M iterations; the small blind root moved by 17
+  points between those two checkpoints. We have only these two points, so we do NOT yet know whether the
+  small blind root is still moving at 200M. The ten-million-step snapshots exist and give the whole curve.
+- Infoset coverage is no longer the problem (1.0% of infosets under 100 visits).
+
+**What these facts do NOT show:** that the strategy is good or bad. Preflop frequencies in an abstraction are
+not comparable with published full-game solutions: the menu here has ONE open size (3 bb), one re-raise
+(9 bb) and the shove, so a different frequency mix is expected. Exploitability cannot be computed exactly for
+this game (the deal cannot be enumerated), so the arena is the only objective judge.
+
+**Hypotheses (untested), with the test that separates them:**
+- H1. Limping is a genuine feature of the equilibrium of THIS action menu (a 3 bb open is expensive when the
+  big blind answers with 9 bb or a shove). Test: per-hand-class table (`inspect_preflop --all`): sensible
+  ordering (strong hands raise, trash limps or folds, nothing absurd like folding aces) supports H1.
+- H2. The small blind root has not converged, or the stale-table effect (epoch of 1,200 iterations) distorts
+  it. Test: the snapshot trajectory of the root frequencies; and a short comparison run with
+  `--epoch-iters 10` (smaller staleness) against the default at equal iterations.
+- H3. An abstraction artifact (only 169 preflop classes with no stack-specific play, 16 postflop tiers).
+  Test: arena results against the existing bots, especially the shover and the push/fold bots.
+- H4. A bug that biases toward limping (the tests cover payoffs, hidden information and legal actions, not
+  strategy quality). Test: the self-play 50/50 check and the arena; a hand-class table with a clearly wrong
+  entry would point to a bug.
+- Do not conclude anything about "tight vs loose per depth" yet: that hypothesis needs several blueprints.
+
 ## 7. Evaluating strategies ("consistency")
 
 Head-to-head play is noisy and non-transitive, so:
@@ -418,18 +467,20 @@ Head-to-head play is noisy and non-transitive, so:
 
 ## 8. Roadmap and next steps
 
-### NEXT STEP: run the first training on the user's PC, then Stage 4 (`CfrBot`)
-Done: stages 1, 2 and 3 (see the progress log). **Order from here:**
-1. The user trains the first blueprint (25 bb, no ante) with `train_holdem`; the first long run should be
-   short (a few million iterations) to check speed and the rarely-visited report with `--threads` at the
-   machine's thread count (12 on the i7-10750H), then the overnight run. Compare history modes
-   (`PotAndAggressor` vs `Full` vs `PotOnly`) by arena, not by argument.
-2. Stage 4: `CfrBot` (reads a checkpoint, maps the real hand and board to the bucket, maps real actions
-   to the abstract menu by pot fraction, samples from the average strategy; fallbacks for unseen infosets).
-3. Stage 5: arena evaluation with the success criteria below; then the depth ladder (one blueprint per band).
-Open items: which depth each band trains at (first: 25 bb in (10, 25]; then about 7 / 35 / 100 bb);
-the texture-movement ablation (names provisional: Surge/Hold/Fade, Ours/Theirs/Shared/Quiet);
-opponent modeling stays a separate layer outside the infoset key (see "Later").
+### NEXT STEP: Stage 4 (`CfrBot`) and the arena, with the snapshot trajectory as a cheap first check
+1. (User, 5 minutes) Snapshot trajectory of the small blind root, to see whether it still moves:
+   `Get-ChildItem runs\b25potagg\ckpt_*.bin | ForEach-Object { $_.Name; .\target\release\inspect_preflop.exe $_.FullName | Select-Object -First 7 }`
+   and `inspect_preflop ... latest.bin --all > preflop.txt` for the per-hand-class table (H1, H4).
+2. Stage 4: `CfrBot` (reads a checkpoint, maps the real hand and board to the bucket, maps real actions to the
+   abstract menu by pot fraction, samples from the average strategy; fallbacks for unseen infosets and for
+   stack depths outside its band). Implement the translation as a separate, tested module.
+3. Stage 5: arena evaluation with the success criteria below, using several snapshots (10M, 50M, 100M,
+   200M) so that "later checkpoints beat earlier ones" is measured; plus a self-play 50/50 check.
+4. Then: compare history modes (`Full`, `PotOnly`) and epoch sizes by arena; the depth ladder (one blueprint
+   per band); the texture-movement ablation (names provisional: Surge/Hold/Fade, Ours/Theirs/Shared/Quiet);
+   opponent modeling stays a separate layer outside the infoset key (see "Later").
+Optional: a CSV export of a checkpoint (one row per infoset) for analysis in Python; the user is a data analyst
+and may prefer it to extending `inspect_preflop`.
 
 **Card abstraction (hybrid, "option 3").** Bucket = strength tier x draw flag. Strength tier = percentile of
 the hand among all possible hands on the current board. Draw flag = flush draw / straight draw / both /
@@ -518,7 +569,7 @@ cargo run --release -p poker-arena -- 500 2026 5000                 # arena: pai
 1. Read this README fully. Do not rewrite finished modules; extend them.
 2. Ask the user to run and paste `git log --oneline`, `git status` and `cargo test --workspace`
    (confirm the `poker-solver` test count and that the push-fold bot and arena changes are committed).
-3. The next step is the **first training run and Stage 4, `CfrBot`** (section 8; the design is settled, a few items are listed as
+3. The next step is **Stage 4, `CfrBot`, and the arena evaluation of the first blueprint** (the first training run is done; read section 6b) (section 8; the design is settled, a few items are listed as
    open there): settle what is still open in one short message (alternatives, trade-offs, recommendation),
    then write the code in small testable pieces, following
    section 2 (prototype and verify in Python first where it makes sense; hand heavy computations to the
