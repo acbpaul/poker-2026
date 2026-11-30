@@ -1,0 +1,8 @@
+[package]
+name = "poker-cfr"
+version = "0.1.0"
+edition = "2024"
+
+# No dependencies on purpose: this crate is pure algorithm code, so it stays
+# fast to compile and easy to reason about. The tiny RNG lives in rng.rs.
+[dependencies]
