@@ -34,6 +34,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
+name = "poker-abstraction"
+version = "0.1.0"
+dependencies = [
+ "poker-core",
+]
+
+[[package]]
 name = "poker-arena"
 version = "0.1.0"
 dependencies = [
@@ -49,6 +56,10 @@ dependencies = [
  "poker-core",
  "poker-solver",
 ]
+
+[[package]]
+name = "poker-cfr"
+version = "0.1.0"
 
 [[package]]
 name = "poker-core"

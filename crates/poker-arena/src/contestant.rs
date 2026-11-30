@@ -64,15 +64,25 @@ pub fn baseline_roster() -> Vec<Contestant> {
     ]
 }
 
-/// The four baseline bots plus the solved push/fold bot, whose strategy
-/// tables are read from `data_dir` (the two pushfold_ante_*.bin files).
+/// The four baseline bots plus two solved push/fold bots that share the same
+/// tables: "push-fold" plays the table up to 20 big blinds and "push-fold-30" up
+/// to 30. The 30 bb version is an experiment: beyond roughly 15-20 bb push/fold
+/// is not an equilibrium of the full game. The tables are read from `data_dir`
+/// (the two pushfold_ante_*.bin files).
 pub fn roster_with_push_fold(data_dir: &Path) -> Result<Vec<Contestant>, ArenaError> {
     let tables =
         Arc::new(PushFoldTables::load(data_dir).map_err(|e| ArenaError::Data(e.to_string()))?);
     let mut roster = baseline_roster();
+    let shallow = Arc::clone(&tables);
     roster.push(Contestant::new("push-fold", move |seed| -> Box<dyn Bot> {
-        Box::new(PushFoldBot::new(Arc::clone(&tables), seed))
+        Box::new(PushFoldBot::new(Arc::clone(&shallow), seed))
     }));
+    roster.push(Contestant::new(
+        "push-fold-30",
+        move |seed| -> Box<dyn Bot> {
+            Box::new(PushFoldBot::new(Arc::clone(&tables), seed).with_max_stack(30.0))
+        },
+    ));
     Ok(roster)
 }
 

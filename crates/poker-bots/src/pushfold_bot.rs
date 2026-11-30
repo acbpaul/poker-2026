@@ -189,10 +189,14 @@ mod tests {
         HandClass::from_name(name).unwrap()
     }
 
-    /// A table for stacks 1..=20 big blinds where each listed class has a
-    /// fixed probability at every depth.
-    fn table(ante: f64, push: &[(&str, f32)], call: &[(&str, f32)]) -> PushFoldTable {
-        let count = 20;
+    /// A table for stacks 1..=`count` big blinds (step 1) where each listed class
+    /// has a fixed probability at every depth.
+    fn table_depths(
+        ante: f64,
+        count: usize,
+        push: &[(&str, f32)],
+        call: &[(&str, f32)],
+    ) -> PushFoldTable {
         let mut p = vec![0.0f32; count * CLASS_COUNT];
         let mut c = vec![0.0f32; count * CLASS_COUNT];
         for k in 0..count {
@@ -204,6 +208,11 @@ mod tests {
             }
         }
         PushFoldTable::from_raw(ante, 1.0, 1.0, count, p, c)
+    }
+
+    /// The usual 20-depth table.
+    fn table(ante: f64, push: &[(&str, f32)], call: &[(&str, f32)]) -> PushFoldTable {
+        table_depths(ante, 20, push, call)
     }
 
     /// Without ante: aces and kings push, aces call. With ante: queens push too, kings call.
@@ -276,6 +285,26 @@ mod tests {
         };
         assert_eq!(play("As Ad"), Action::Call);
         assert_eq!(play("7c 2d"), Action::Fold);
+    }
+
+    #[test]
+    fn max_stack_extends_the_table_range() {
+        // Tables that reach 30 big blinds, where queens always push.
+        let deep_tables = Arc::new(PushFoldTables::new(
+            table_depths(0.0, 30, &[("QQ", 1.0)], &[]),
+            table_depths(0.1, 30, &[("QQ", 1.0)], &[]),
+        ));
+        assert_eq!(deep_tables.max_stack(), 30.0);
+
+        // 25 big blinds. By default the bot stops at 20, so the tight-aggressive
+        // fallback decides: it opens to 3 big blinds instead of shoving queens.
+        let hand = heads_up([2500, 2500], "Qs Qd", "7h 3s");
+        let mut default_bot = PushFoldBot::new(Arc::clone(&deep_tables), 1);
+        assert_eq!(decision(&mut default_bot, &hand), Action::RaiseTo(300));
+
+        // With the range extended to 30, the table takes over and queens push.
+        let mut extended = PushFoldBot::new(deep_tables, 1).with_max_stack(30.0);
+        assert_eq!(decision(&mut extended, &hand), Action::RaiseTo(2500));
     }
 
     #[test]

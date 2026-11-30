@@ -3,7 +3,7 @@
 //! Usage: cargo run --release -p poker-arena -- [pairs] [seed] [cash_deals]
 //! Defaults: 500 duplicate pairs per matchup, seed 2026, 5000 cash deals.
 //! If data/pushfold_ante_*.bin exist, the solved push/fold bot joins the
-//! four baseline bots. Cash results are shown at 10 and at 100 big blinds.
+//! four baseline bots. Cash results are shown at 10, 25 and at 100 big blinds.
 
 use std::path::Path;
 
@@ -61,7 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut cash: Vec<CashResult> = Vec::new();
-    for stack_bb in [10, 100] {
+    for stack_bb in [10, 25, 100] {
         let mut config = CashConfig::new(deals, seed);
         config.stack_bb = stack_bb;
         cash.extend(cash_round_robin(&roster, &config)?);
@@ -69,6 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("{}", format_cash(&cash));
     std::fs::write("arena_cash.csv", cash_csv(&cash))?;
 
-    println!("wrote arena_pairs.csv and arena_cash.csv");
+    println!(
+        "wrote arena_pairs_500.csv, arena_pairs_400.csv, arena_pairs_200.csv and arena_cash.csv"
+    );
     Ok(())
 }
