@@ -6,9 +6,10 @@
 //!    (effective stack at or below the shallow limit, default 10 bb, at the
 //!    start of the hand) uses the solved push/fold table in the two spots it
 //!    covers (small blind's first action, big blind facing a shove); the
-//!    other shallow spots go either to tight-aggressive (the push/fold bot's
-//!    own fallback, the original behaviour) or to the blueprint (see
-//!    `Uncovered`). Deeper than the
+//!    other shallow spots go to the blueprint by default, or to
+//!    tight-aggressive (the push/fold bot's own fallback, the original
+//!    behaviour; see `Uncovered`). Measured in the arena (10,000 pairs): the
+//!    default is never worse and better against random and tight-aggressive. Deeper than the
 //!    blueprint's stack is a loud error (agreed: it must never happen in the
 //!    formats we test, so silently guessing would hide a setup mistake).
 //! 2. Replay the real actions in the abstract game (`sync`).
@@ -63,7 +64,7 @@ pub const PUSH_FOLD_LIMIT_BB: f64 = 10.0;
 pub enum Uncovered {
     /// The push/fold bot's own fallback (tight-aggressive). Original behaviour.
     TightAggressive,
-    /// The 25 bb blueprint, through the usual replay. Why it may be better:
+    /// The blueprint, through the usual replay. The default. Why it may be better:
     /// tight-aggressive folds far too much, and the blueprint already beats it
     /// at every depth we measured. Measured, not assumed: the arena compares.
     Blueprint,
@@ -261,7 +262,7 @@ impl CfrBot {
             rng: SplitMix64::new(seed),
             memory: None,
             shallow_limit_bb: PUSH_FOLD_LIMIT_BB,
-            uncovered: Uncovered::TightAggressive,
+            uncovered: Uncovered::Blueprint,
             small: None,
         }
     }

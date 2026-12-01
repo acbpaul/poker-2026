@@ -13,8 +13,9 @@
 //!   --shallow LIST  shallow settings to compare, comma-separated LIMIT:WHO, where
 //!                   LIMIT is the push/fold limit in bb and WHO plays the spots the
 //!                   push/fold table does not cover: tag (tight-aggressive, the
-//!                   original) or bp (the blueprint). Default 10:tag. With more than
-//!                   one setting, names get a suffix such as -pf15bp.
+//!                   original) or bp (the blueprint). Default 10:bp, which is
+//!                   CfrBot's default. With more than one setting, names get a
+//!                   suffix such as -pf15bp.
 //!   --small CKPT    a shallower blueprint (e.g. trained at 15 bb): every variant is
 //!                   played both without it and with it (suffix +bNN, NN = its stack)
 //!   --switch S      with --small: use it when the effective stack at the start of
@@ -81,7 +82,7 @@ fn parse_args() -> Result<Options, String> {
         tournaments: true,
         cash: true,
         threshold_variant: true,
-        shallow: vec![(10.0, Uncovered::TightAggressive)],
+        shallow: vec![(10.0, Uncovered::Blueprint)],
         small: None,
         switch_bb: 20.0,
         small_only: false,
