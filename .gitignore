@@ -7,3 +7,4 @@ data/pushfold_*.csv
 runs/
 poker-usp/
 preflop*.txt
+root_*.csv
