@@ -70,27 +70,34 @@ seats from day one.
 11. Favor maintainability, correctness and reproducibility. Do not rewrite working modules or add
     abstractions before they solve a demonstrated problem; extend what exists. Treat legacy code as a
     source of requirements (the old tournament structure was reused), not just debt.
-12. **Claude cannot compile or run Rust in its sandbox** (no toolchain, no network). Rust code is
-    untested until the user runs it. Workflow: Claude writes, the user runs `cargo` and pastes the
-    output, we discuss and fix. Perfection on the first try is not expected.
+12. **Building and testing in Claude's sandbox (since 2026-11-30).** The sandbox has a Rust toolchain
+    but no network, so crates.io dependencies cannot be downloaded. Claude builds a scratch copy of the
+    workspace (the user's current files, copied from `D:\poker`) with two local stand-in crates:
+    `rand_chacha` (same API, but NOT ChaCha: a splitmix generator) and `rayon` (sequential). Everything
+    compiles and every test runs except those pinned to ChaCha's exact output (the deck's golden order).
+    Consequences: code reaches the user compiled, clippy- and fmt-clean and tested; arena runs in the
+    sandbox are statistically valid but deal DIFFERENT cards from the user's PC, so they are labelled
+    "sandbox" and official numbers come from the user's PC. Claude cannot run commands on the user's PC
+    (read access only, see section 3): the user runs `cargo` there and Claude reads the output files.
 
 ### Delivering code and running computations
 13. **Label every code block with its exact path and the action:** new file, replace the whole file,
     or small edit (with exactly where). End with a numbered "run in order" list. History: a paste landed
-    twice in `card.rs`, and bot code was pasted over `lib.rs`.
+    twice in `card.rs`, and bot code was pasted over `lib.rs`. Multi-file changes come as a zip with paths
+    relative to `D:\poker`. **Set every file's timestamp to the delivery time before zipping:** Cargo
+    decides what to rebuild by comparing timestamps, and a zip that keeps old ones leaves a stale binary
+    (2026-11-30: `arena_cfr` kept running old code until `cargo clean`).
 14. **Heavy computation goes to the user's PC** (Windows, a multi-core CPU that rayon uses fully, an RTX
     2060): give code to run there, with expected runtime, progress output and checkpoints for long jobs.
-    Use the sandbox only for light prototypes.
+    The sandbox (2 cores) handles prototypes, tests and arena runs of a few minutes; long training runs go
+    to the user's PC.
 
 14b. **Remind the user to commit and push after EVERY code iteration, and suggest the commit message.**
     The user asked for this (they once forgot to commit a whole crate). Give the exact `git add` /
     `git commit -m "..."` / `git push` lines, group commits by topic, and keep messages in the
     imperative ("Add poker-holdem game for MCCFR").
-14c. Before handing over code that depends on `poker-core` or `poker-solver`, clone the public repo into a
-    scratch folder, copy the new crates in and run their tests against the user's real code (the sandbox
-    has no network for crates.io, so a crate that needs `rand_chacha` or `rayon` cannot be built there:
-    copy only the modules that need no external crates, as was done with `card.rs`, `eval.rs`, `fast.rs`
-    and `classes.rs`).
+14c. Before handing over code, build and test it in the scratch workspace of item 12, against the user's
+    current files (copied from `D:\poker`, not from GitHub, which can lag behind).
 
 ### Communication and learning
 15. Long technical discussions are fine when they carry substance. Avoid generic best-practice
@@ -116,14 +123,14 @@ seats from day one.
   PC; the user's reports (`git log`, test output) are the truth for what is committed.
 - Before every commit: `cargo fmt`, `cargo clippy --workspace`, `cargo test --workspace`.
 - `.gitignore` must contain `target/`, `.vs/`, `runs/` (training checkpoints), `arena_*.csv`, `data/equity169.partial`,
-  `data/equity169.csv`, `data/pushfold_*.csv`. **Committed data files:** `data/equity169.bin`,
+  `data/equity169.csv`, `data/pushfold_*.csv`, `poker-usp/` (a local copy of the old project), `preflop*.txt`,
+  `root_*.csv`, `depth_split_*.csv`. **Committed data files:** `data/equity169.bin`,
   `data/pushfold_ante_0.00.bin`, `data/pushfold_ante_0.10.bin` (all under 0.5 MB).
-- **Planned (user, 2026-11-30): a Claude project with access to the files in the folder**, so that debugging
-  sessions can read the real code and outputs directly instead of relying on pasted text. Rules that stay
-  in force: Claude reads freely but does NOT write into the repository folder or run git commands that
-  change it unless the user asks in that message; changed files are still delivered as attachments with the
-  exact path and action, and the user commits by hand. Large run folders (`runs/`) are git-ignored but can
-  be inspected with the `inspect_preflop` binary.
+- **Claude has read access to `D:\poker`** (since 2026-11-30, through the Claude desktop app; the folder must
+  be connected to the chat). Claude lists and copies files (sources, checkpoints, CSVs) into its sandbox, so
+  outputs no longer need pasting: the user says "done" and Claude reads the files. Rules that stay in force:
+  Claude does NOT write into the repository folder or run git commands unless the user asks in that message;
+  changed files are delivered as attachments with exact paths and actions, and the user commits by hand.
 - GPU: NVIDIA RTX 2060 Mobile (6 GB). Enough for modest Deep CFR networks; how to use it from Rust
   (`burn` or `tch`, versus training in PyTorch and keeping Rust for engine and solver) is **undecided**
   and deferred to the Deep CFR stage.
@@ -153,13 +160,17 @@ D:\poker
     ├── poker-abstraction         # abstract betting tree, history key modes, hand buckets, draw flags
     │   └── src: lib.rs betting.rs history.rs tree.rs draws.rs buckets.rs
     │            bin/tree_stats.rs bin/show_bucket.rs
-    └── poker-holdem              # heads-up hold'em as a poker_cfr Game; training and inspection programs
-        └── src: lib.rs utility.rs game.rs checkpoint.rs
-                 bin/bench_mccfr.rs bin/train_holdem.rs bin/inspect_preflop.rs
+    ├── poker-holdem              # heads-up hold'em as a poker_cfr Game; training and inspection programs
+    │   └── src: lib.rs utility.rs game.rs checkpoint.rs
+    │            bin/bench_mccfr.rs bin/train_holdem.rs bin/inspect_preflop.rs
+    └── poker-cfrbot              # CfrBot: a blueprint as a playing bot; its arena programs
+        └── src: lib.rs translate.rs blueprint.rs sync.rs bot.rs
+                 bin/arena_cfr.rs bin/depth_split.rs
 ```
 
 Dependencies: `poker-solver` -> `poker-core`; `poker-bots` -> `poker-core`, `poker-solver`;
-`poker-arena` -> `poker-core`, `poker-bots`. `poker-cfr` depends on nothing; `poker-abstraction` -> `poker-core`; `poker-holdem` -> `poker-core`, `poker-solver`, `poker-cfr`, `poker-abstraction`. All crates use only `std` apart from `rand_chacha` (`poker-core`) and `rayon` (`poker-solver`); parallel training uses `std::thread::scope`.
+`poker-arena` -> `poker-core`, `poker-bots`. `poker-cfr` depends on nothing; `poker-abstraction` -> `poker-core`; `poker-holdem` -> `poker-core`, `poker-solver`, `poker-cfr`, `poker-abstraction`; `poker-cfrbot` -> all of the
+above plus `poker-bots` and `poker-arena` (the arena library stays free of CfrBot). All crates use only `std` apart from `rand_chacha` (`poker-core`) and `rayon` (`poker-solver`); parallel training uses `std::thread::scope`.
 
 ### Module summary (what exists and its contract)
 
@@ -225,6 +236,12 @@ are blended linearly by the actual ante/big-blind ratio. Mixed strategies are sa
 `SplitMix64`. The tables cover 1 to 30 bb; the default limit is 20 bb and `with_max_stack(30.0)` (the
 `push-fold-30` experiment) extends it, although beyond roughly 15-20 bb push/fold is not the real game.
 
+**Push/fold spot fix (2026-11-30):** "the big blind faces a shove" now also covers a deeper opponent's raise that
+puts the big blind all-in (calling would put me all-in) while he keeps chips behind. Before, only "the opponent
+has 0 chips" counted, so in about half of all tournament shoves (unequal stacks) the bot fell back to
+tight-aggressive. Cash was never affected (equal stacks). Regression test:
+`a_deeper_small_blinds_shove_that_covers_me_uses_the_table` (fails on the old code).
+
 **poker-arena**: `Contestant` (name + factory building a fresh bot from a seed), `duplicate_pair`,
 `round_robin` (parallel with rayon, deterministic), `standings`, `format_report`, `pairs_csv`;
 `cash_duplicate` / `cash_round_robin` / `format_cash` / `cash_csv` (results carry their stack depth);
@@ -234,12 +251,45 @@ are blended linearly by the actual ante/big-blind ratio. Mixed strategies are sa
 tournaments starting with 500, 400 and 200 chips (25, 20 and 10 big blinds; blinds start at 10/20) and
 cash hands at 10, 25 and 100 big blinds, and writes `arena_pairs_<chips>.csv` and `arena_cash.csv`.
 
-**Test status (user-verified):** `poker-core` 72 passed + 5 ignored; `poker-bots` 17 passed (before step B, which added one test; count not recorded);
-`poker-arena` 15 passed; `poker-solver` all passing (count not recorded; its ignored tests are the
-published-anchor check, the preflop Monte Carlo comparison, the full orbit counts and the built-table
-integrity check). `poker-cfr` 15, `poker-abstraction` 34, `poker-holdem` 13 passed in Claude's sandbox
-(against the real poker-core files; the user's counts are still to be confirmed).
-**Re-run `cargo test --workspace` at the start of the next session.**
+**poker-cfrbot** (Stage 4, design agreed with the user on 2026-11-30)
+- `translate.rs`: pseudo-harmonic action translation (Ganzfried & Sandholm 2013). A real raise is measured as a
+  pot fraction (chips added beyond a call / pot after the call) and mapped to one of the abstract RAISES at the
+  node (never to a check or call, which would change who acts next); between two sizes A < x < B it maps to A
+  with probability ((B - x)(1 + A)) / ((B - A)(1 + x)). Pure functions; the caller supplies the random number.
+- `blueprint.rs`: a checkpoint reduced to average strategies plus the run's settings.
+- `sync.rs`: rebuilds the abstract betting state before every decision by replaying the observation's action
+  list. Real all-in = abstract all-in at any depth; the bot's own actions are replayed as remembered (never
+  re-translated); the random numbers of the translation are drawn once per record and cached, so a replay
+  reads a raise the same way every time. "Detached" = the abstract hand ended but the real one goes on; the
+  only way this happens is an opponent's raise mapped to all-in that was not a real all-in, then a call.
+- `bot.rs`: `CfrBot`. Per hand: antes or more than two seats go to the push/fold bot; effective stack at the
+  start of the hand <= 10 bb: the push/fold table in its two spots, the blueprint elsewhere (`Uncovered::Blueprint`,
+  the default; `TightAggressive` is the old behaviour); deeper than the main blueprint: loud panic; an optional
+  shallow blueprint (`with_small_blueprint`, 15 bb, used at or below a switch of 20 bb). Detached: check if
+  possible, else call, never fold (user decision: we treated the hand as all-in). Unseen infoset: uniform.
+  Own sizes come from the REAL pot and bets (open 3 bb, re-raise 3x, 33%/75% pot, 2.5x), and committing more
+  than two-thirds of what is behind becomes all-in, as in the abstract tree. Policies: `Raw` (sample the
+  average strategy) or `Threshold(t)` (drop actions below t, renormalise). `CfrStats` (atomic counters shared
+  by one contestant's bots): hands, decisions, shallow hands, small-blueprint hands, detached hands and
+  decisions, unseen infosets, own raises forced to all-in.
+- `bin/arena_cfr.rs`: CfrBot variants (checkpoints x policies x shallow settings x with/without the shallow
+  blueprint) against the six existing bots, each other and a copy of itself, in 25 bb duplicate cash and
+  500-chip duplicate tournaments. Every matchup uses the same seeds (common random numbers), and
+  `arena_cfr_pairs.csv` (one row per pair) allows PAIRED comparisons of two variants against the same
+  opponent, which are several times more precise than comparing two intervals.
+- `bin/depth_split.rs`: plays duplicate 500-chip tournaments and records every hand (effective stack, level,
+  hero's chip result) to `depth_split_<hero>.csv`, to see at which depth a bot wins or loses chips.
+- `poker-holdem/src/bin/inspect_preflop.rs --regrets-csv`: per hand class at the small blind's first decision,
+  the average strategy and each action's average ADVANTAGE in bb (cumulative regret / updates; at this node
+  updates = visits / 2 exactly because both traversals share the deal), and the gap between the best and
+  second-best action.
+
+**Test status:** user-verified on 2026-11-30 (pasted output): `poker-core` 72 passed + 5 ignored;
+`poker-bots` 18 (before the fix); `poker-arena` 15; `poker-cfr` 15; `poker-abstraction` 34; `poker-holdem` 13;
+`poker-solver` 21 passed + 4 ignored (the published-anchor check, the preflop Monte Carlo comparison, the
+full orbit counts and the built-table integrity check). Since then `poker-bots` 19 and `poker-cfrbot` 24
+(verified in Claude's sandbox build; the user ran `cargo clean` + `cargo test --workspace` without pasting
+the counts). **Re-run `cargo test --workspace` at the start of the next session.**
 
 ## 5. Progress log (chronological)
 
@@ -344,8 +394,71 @@ integrity check). `poker-cfr` 15, `poker-abstraction` 34, `poker-holdem` 13 pass
     | big blind facing the 3 bb open | fold / call / raise to 9 bb / all-in | 49.3 / 27.1 / 7.7 / 15.8 % | 48.6 / 31.1 / 5.9 / 14.5 % |
     Reading (see the analysis below): the big blind nodes barely moved between 3M and 200M iterations
     (at most 4 points), while the small blind's first decision kept drifting toward limping (17 points).
+19. **Convergence checks of the first blueprint (section 6b).** The small blind's root settles by about
+    120M iterations (130M-200M: no action moves more than 0.2 points). Per hand class the table has odd
+    patterns (22 shoves while 33-99 limp; A6o raises 75% but ATo 4%); between 100M and 200M, 43 of 169
+    classes moved 5+ points (Q9o limp 0.94 -> 0.47). The regret check showed these are near-indifferent
+    choices: 52 classes (502 of 1326 combos) have a best-vs-second gap under 0.01 bb, while the decisions
+    that matter cost a lot (folding AA about 5.6 bb). Explanation: plain regret matching oscillates between
+    near-equal actions, and the uniform average records the oscillation. Not a bug.
+20. **Stage 4: `CfrBot` (crate `poker-cfrbot`).** User decisions: own crate; pseudo-harmonic translation, raises
+    only to raises; detached hands check/call and never fold, with a counter, and re-sync only if the detached
+    rate exceeded 1% of hands against any bot (it did only against random: 3.5-5.7% of hands; under 0.4%
+    against every other bot; 0 against the shover, the calling station and itself); the abstract state stays
+    at the blueprint's 25 bb for lookups while own sizes come from the real pot; both policies (raw and
+    thresholded at 10%) measured. The re-sync was NOT built: the rule was triggered by random only; pending
+    a decision whether to keep the rule as stated.
+21. **First arena evaluation (sandbox, 500 pairs, 5000 deals; section 6c).** All CfrBot variants beat every bot
+    in 25 bb cash with intervals clear of zero; raw vs thresholded: no difference (+0.8 +- 7.4 bb/100 head to
+    head); 10M vs 200M: no difference; self-play about 50%. Tournaments: clear wins except against the shover
+    (52-53%, intervals including 50%).
+22. **Depth split (sandbox, 10,000 tournaments vs the shover).** Tournaments starting at 25 bb are mostly a
+    10-25 bb game (blinds rise about every 12-14 hands at Regular speed; at level 3 equal stacks are 12.5 bb).
+    CfrBot's deficit against the shover was entirely as SMALL blind, worst at 10-15 bb (-0.51 +- 0.15 bb/hand):
+    the blueprint limps 83% and, facing the shover's all-in after a limp, calls only 20.6%. Against a player
+    who shoves every hand, calling with equity above (S - 1) / (2S) against a random hand gains chips (56% of
+    hands at 25 bb, 65% at 12 bb; approximation without card removal); the blueprint calls 21-37%. An
+    equilibrium does not exploit; the depth gap makes it worse. As big blind CfrBot beat push-fold-30.
+23. **Bug found in `PushFoldBot` (fixed, see the module summary).** Re-run of the main arena on the user's PC:
+    every cash row identical (expected), tournament rows changed (section 6). Partly explains the open puzzle.
+24. **Option A, shallow routing (sandbox, paired, 2000 pairs).** Handing over to push/fold at 15 bb instead of
+    10 bb, and letting the blueprint play the spots the table does not cover, gained against the shover,
+    random and tight-aggressive.
+25. **Option B, second blueprint at 15 bb** (`runs/b15potagg`, 30M iterations, 33,105 infosets) used at or
+    below 20 bb. User's PC, 10,000 pairs per matchup, paired differences against the original setting
+    (push/fold to 10 bb, 25 bb blueprint only) in win-rate points +- 2 SE:
+    | setting | random | calling-st. | shover | tight-agg. | push-fold | push-fold-30 |
+    |---|---|---|---|---|---|---|
+    | push/fold to 10 bb + 15 bb blueprint | +2.6 +- 0.5 | -0.9 +- 0.5 | +1.8 +- 0.4 | +1.4 +- 0.6 | +0.7 +- 0.6 | +0.7 +- 0.5 |
+    | push/fold to 15 bb + 15 bb blueprint | +2.9 +- 0.6 | -0.9 +- 0.5 | +2.5 +- 0.4 | +2.6 +- 0.6 | -0.8 +- 0.6 | -0.5 +- 0.5 |
+    Head to head the two are even (49.8% [49.1, 50.5]). **Decision (2026-12-01): push/fold to 10 bb + 15 bb
+    blueprint is the default** (each band played by the solver trained for it; better against the two
+    solver-based opponents, in line with consistency over exploitability). The 15 bb hand-over wins more
+    against bots that make clear mistakes. In code: `CfrBot` defaults to `Uncovered::Blueprint` with the
+    10 bb limit; the 15 bb blueprint is passed with `--small runs\b15potagg\latest.bin` (switch 20 bb).
+26. **Lessons.** A zip that keeps old file timestamps fools Cargo's rebuild check (item 13). With about 1-point
+    effects, 2000 pairs cannot separate variants; 10,000 pairs plus PAIRED comparisons can.
 
 ## 6. Arena results (500 pairs per matchup, 5000 cash deals, seed 2026)
+
+**Correction (2026-11-30): the push/fold spot fix changes every TOURNAMENT row that involves `push-fold` or
+`push-fold-30`.** Cash rows are unchanged (equal stacks: the bug never triggered), and so are rows between the
+other four bots. Re-run on the user's PC after the fix, win rate of the push/fold bot (95% interval):
+
+| start | opponent | push-fold before -> after | push-fold-30 before -> after |
+|---|---|---|---|
+| 25 bb | shover | 44.9 -> 47.5 [44.4, 50.6] | 56.8 -> 59.3 [56.2, 62.3] |
+| 25 bb | random | 46.7 -> 49.3 | 56.8 -> 57.4 |
+| 25 bb | tight-aggressive | 61.4 -> 57.9 | 58.0 -> 55.9 |
+| 25 bb | calling-station | 71.2 -> 71.2 | 62.6 -> 62.6 |
+| 20 bb | shover | 53.4 -> 55.3 [52.2, 58.4] | -> 57.8 |
+| 10 bb | shover | 48.6 -> 51.6 [48.5, 54.7] | -> 55.1 |
+
+Standings after the fix (share of all games won): 25 bb: push-fold-30 56.6, push-fold 55.7, shover 54.4,
+random 52.0, tight-aggressive 43.8, calling-station 37.6. 20 bb: push-fold-30 57.4, push-fold 56.1, shover 53.5,
+random 50.4, tight-aggressive 42.8, calling-station 39.8. 10 bb: push-fold-30 55.1, push-fold 54.9, shover 52.5,
+random 47.5, calling-station 46.1, tight-aggressive 43.9. The tables below are the ORIGINAL (pre-fix) run and
+are kept for the record.
 
 **Cash, first bot's result in bb/100 (+- = two standard errors):**
 
@@ -407,6 +520,9 @@ indistinguishable). At 20 and 10 bb the two push-fold bots are even (50.3% and 5
 - **Measurement (supported by the 20 bb test):** at 25 bb push-fold falls behind because for stacks above
   20 bb it IS the tight-aggressive bot (no solved strategy there), and tight-aggressive folds far too much
   to shoves. Starting at 20 bb, push-fold beats the shover.
+- **Update (2026-11-30):** part of the puzzle below was the push/fold spot bug (tournaments have unequal stacks,
+  cash does not). After the fix push-fold wins 51.6% [48.5, 54.7] against the shover in 10 bb tournaments, still
+  short of the ~55% estimate, so the tournament-equity hypothesis remains open for the rest.
 - **Open puzzle (hypothesis, untested):** at 10 bb push-fold wins cash by a wide margin (+32.5 bb/100
   against the shover, about 0.33 bb per hand) but does NOT beat the shover or random in 10 bb tournaments.
   A back-of-envelope estimate (0.33 bb/hand x about 3.2 hands / 20 bb in play) suggests about 55%, so the
@@ -454,6 +570,50 @@ this game (the deal cannot be enumerated), so the arena is the only objective ju
   entry would point to a bug.
 - Do not conclude anything about "tight vs loose per depth" yet: that hypothesis needs several blueprints.
 
+**Update (2026-11-30): what the checks showed.**
+- H2 (non-convergence): the root total settles by about 120M iterations; per hand class some mixes keep moving
+  (43 classes moved 5+ points between 100M and 200M), but only where actions are nearly equal in value
+  (regret check, progress log item 19). The 10M and 200M snapshots also play equally well in the arena.
+- H1 (limping is a feature of this menu) and H4 (bug): the hand-class table is sensible where it matters
+  (premiums raise or trap, trash folds); the odd entries are near-indifferent choices. Self-play is about 50%.
+  No evidence of a bug.
+- H3 (abstraction): the arena shows a strong bot at 25 bb; the weak spot is depth (one 25 bb strategy played at
+  10-20 bb), addressed by the 15 bb blueprint.
+
+## 6c. CfrBot in the arena
+
+**Sandbox run (stand-in decks, 500 pairs, 5000 deals), 200M checkpoint, raw policy, original shallow setting:**
+
+| opponent | tournament win % [95%] | cash bb/100 +- 2 SE |
+|---|---|---|
+| random | 55.7 [52.6, 58.8] | +50.3 +- 17.4 |
+| calling-station | 62.1 [59.1, 65.1] | +120.9 +- 16.1 |
+| shover | 52.4 [49.3, 55.5] | +33.8 +- 19.6 |
+| tight-aggressive | 69.6 [66.7, 72.4] | +20.6 +- 9.5 |
+| push-fold | 57.1 [54.0, 60.1] | +20.6 +- 9.5 |
+| push-fold-30 | 56.1 [53.0, 59.2] | +23.2 +- 10.6 |
+
+(Pre-fix push/fold bots. Cash is unaffected by the shallow settings, the 15 bb blueprint and the fix.)
+
+**User's PC, after the fix, 10,000 pairs (20,000 games) per matchup, tournaments only:**
+
+| variant | random | calling-st. | shover | tight-agg. | push-fold | push-fold-30 |
+|---|---|---|---|---|---|---|
+| push/fold to 10 bb (original) | 56.6 | 63.1 | 52.0 | 64.0 | 55.3 | 54.8 |
+| **push/fold to 10 bb + 15 bb blueprint (default)** | 59.2 | 62.3 | 53.9 | 65.4 | 55.9 | 55.5 |
+| push/fold to 15 bb | 58.0 | 62.5 | 53.6 | 65.2 | 54.4 | 54.2 |
+| push/fold to 15 bb + 15 bb blueprint | 59.5 | 62.2 | 54.5 | 66.5 | 54.5 | 54.3 |
+
+Intervals are about +-0.7 points. Self-play 49.6-49.8%; variants against each other 48.9-50.4%.
+
+**Success criteria (section 8):** beats every bot in 25 bb cash: met. Beats every bot in 500-chip tournaments:
+met at 20,000 games (the closest, the shover, 53.9% [53.2, 54.6] for the default). About 50% against itself:
+met. Later checkpoints beat earlier ones: NOT met; the 25 bb blueprint had converged by about 10M iterations
+(10M vs 200M head to head 49.4% in tournaments, -6.1 +- 8.7 bb/100 in cash). Reproducible from seeds: yes.
+Still open: push-fold-30 beats the shover more clearly (59.3% after the fix) than CfrBot does; the remaining
+gap looks like exploitation (an equilibrium does not adjust to a bot that shoves every hand), i.e. the
+deferred opponent-modeling layer, not depth.
+
 ## 7. Evaluating strategies ("consistency")
 
 Head-to-head play is noisy and non-transitive, so:
@@ -467,20 +627,43 @@ Head-to-head play is noisy and non-transitive, so:
 
 ## 8. Roadmap and next steps
 
-### NEXT STEP: Stage 4 (`CfrBot`) and the arena, with the snapshot trajectory as a cheap first check
-1. (User, 5 minutes) Snapshot trajectory of the small blind root, to see whether it still moves:
-   `Get-ChildItem runs\b25potagg\ckpt_*.bin | ForEach-Object { $_.Name; .\target\release\inspect_preflop.exe $_.FullName | Select-Object -First 7 }`
-   and `inspect_preflop ... latest.bin --all > preflop.txt` for the per-hand-class table (H1, H4).
-2. Stage 4: `CfrBot` (reads a checkpoint, maps the real hand and board to the bucket, maps real actions to the
-   abstract menu by pot fraction, samples from the average strategy; fallbacks for unseen infosets and for
-   stack depths outside its band). Implement the translation as a separate, tested module.
-3. Stage 5: arena evaluation with the success criteria below, using several snapshots (10M, 50M, 100M,
-   200M) so that "later checkpoints beat earlier ones" is measured; plus a self-play 50/50 check.
-4. Then: compare history modes (`Full`, `PotOnly`) and epoch sizes by arena; the depth ladder (one blueprint
-   per band); the texture-movement ablation (names provisional: Surge/Hold/Fade, Ours/Theirs/Shared/Quiet);
-   opponent modeling stays a separate layer outside the infoset key (see "Later").
-Optional: a CSV export of a checkpoint (one row per infoset) for analysis in Python; the user is a data analyst
-and may prefer it to extending `inspect_preflop`.
+### Done: Stages 4 and 5 (CfrBot and its arena evaluation); see progress log items 19-26 and section 6c
+Still open from them: whether to keep the "re-sync if detached > 1% against any bot" rule (only random triggers
+it); compare history modes (`Full`, `PotOnly`) and epoch sizes by arena; the texture-movement ablation (names
+provisional: Surge/Hold/Fade, Ours/Theirs/Shared/Quiet); a 100 bb blueprint for deep cash; opponent modeling
+stays a separate layer outside the infoset key (see "Later").
+
+### NEXT STEP: three players (design discussion first; nothing decided yet)
+**User proposal (2026-12-01):** a 3-handed CfrBot for cash and 500-chip (25 bb) tournaments, "trained against
+every combination of the default bots" (CfrBot plus two of random, calling-station, shover, tight-aggressive,
+push-fold, push-fold-30), good in both formats; when one opponent is eliminated it switches to the heads-up
+CfrBot already trained.
+
+**Facts that shape it:**
+- `poker-cfr` is two-player zero-sum (`utility` is player 0's payoff, player 1 gets the negative), and the
+  abstract betting tree is heads-up only (`to_act = 1 - p`, player 0 = small blind). Both need generalizing.
+  The engine, observation and tournament layers already support 2 to 6 seats. The arena is heads-up only;
+  3-handed duplicate needs seat permutations (6 per deal for 3 distinct bots).
+- CFR's equilibrium guarantee holds only for two-player zero-sum games. External-sampling MCCFR still runs
+  for 3+ players and has produced strong bots in practice (Pluribus, 2019), so evidence comes from the arena.
+- Switching to the heads-up CfrBot when two players remain is natural (it exists and is evaluated).
+
+**Open decisions (to settle before code):**
+1. Training target. Self-play blueprint (Claude's recommendation: one strategy, no knowledge of the
+   opponents, consistent with the project's goal) versus training against fixed combinations of the default
+   bots (a best response per combination: exploitative, overfits to these bots, a different strategy per
+   combination, and in play the bot would have to know which bots it faces). The bot combinations are the
+   natural EVALUATION set either way.
+2. Depths: tournaments start at 25 bb; which depth for 3-handed cash.
+3. Menu size: 3-handed trees grow fast; measure infoset counts with a 3-player `tree_stats` before choosing
+   (likely fewer raise sizes or a lower raise cap than heads-up).
+4. Short stacks 3-handed: there is no 3-player push/fold solver; what plays at <= 10 bb.
+5. Utility for tournaments: chips (as now) or tournament value (three finishing places; deferred option A).
+
+**Validation plan once decided:** generalize `poker-cfr` to N players and validate on 3-player Kuhn (known
+equilibrium family, Szafron, Gibson & Sturtevant 2013) and 3-player Leduc with NashConv (the sum of every
+player's best-response gain, exact and cheap in small games); then the 3-handed tree, game and training; then
+the 3-seat arena; then the bot with its heads-up hand-off.
 
 **Card abstraction (hybrid, "option 3").** Bucket = strength tier x draw flag. Strength tier = percentile of
 the hand among all possible hands on the current board. Draw flag = flush draw / straight draw / both /
@@ -503,7 +686,8 @@ the bet; any size committing more than about two-thirds of the remaining stack b
 clamped to the engine's legal range; duplicate sizes merged; real actions mapped to the nearest abstract
 size in pot-fraction terms.
 
-**Depth bands (user decision): one blueprint per band**: <= 10 bb, 10-25, 25-50, 50+. Representative training
+**Depth bands (user decision): one blueprint per band**: <= 10 bb, 10-25, 25-50, 50+. **Status (2026-12-01):**
+heads-up uses push/fold at <= 10 bb, a 15 bb blueprint for (10, 20] and the 25 bb blueprint for (20, 25]. Representative training
 depth per band is still open; the first blueprint is 25 bb, no ante (the arena targets are 25 bb cash and
 500-chip tournaments, where the effective stack never exceeds 25 bb). Band edges are closed at the top: (0, 10], (10, 25], (25, 50], (50, inf). Open: what depth the 50+ blueprint trains at (100 bb is the natural choice), how a real stack is mapped
 to a blueprint.
@@ -562,16 +746,21 @@ cargo run --release -p poker-solver --bin build_equity              # equity tab
 cargo run --release -p poker-solver --bin solve_pushfold            # push/fold tables, 1-30 bb (~30 s)
 cargo test --release -p poker-solver published -- --ignored --nocapture   # published-chart anchors
 cargo run --release -p poker-arena -- 500 2026 5000                 # arena: pairs, seed, cash deals
+cargo run --release -p poker-holdem --bin train_holdem -- --stack 15 --iterations 30000000 --out runs\b15potagg
+cargo run --release -p poker-holdem --bin inspect_preflop -- runs\b25potagg\latest.bin --regrets-csv > root_regrets.csv
+# CfrBot (default setting) vs every bot, each other and itself; add --shallow / --pairs as needed
+cargo run --release -p poker-cfrbot --bin arena_cfr -- --no-threshold --small runs\b15potagg\latest.bin 200M=runs\b25potagg\latest.bin
+cargo run --release -p poker-cfrbot --bin depth_split -- 200M=runs\b25potagg\latest.bin --pairs 5000 --opponents shover
 ```
 
 ## 10. How to resume (Claude, read this)
 
 1. Read this README fully. Do not rewrite finished modules; extend them.
-2. Ask the user to run and paste `git log --oneline`, `git status` and `cargo test --workspace`
-   (confirm the `poker-solver` test count and that the push-fold bot and arena changes are committed).
-3. The next step is **Stage 4, `CfrBot`, and the arena evaluation of the first blueprint** (the first training run is done; read section 6b) (section 8; the design is settled, a few items are listed as
-   open there): settle what is still open in one short message (alternatives, trade-offs, recommendation),
-   then write the code in small testable pieces, following
+2. Ask the user to run `git log --oneline`, `git status` and `cargo test --workspace` (paste them, or
+   redirect them to files in `D:\poker` that Claude reads when the folder is connected). Confirm that the
+   push/fold fix, `poker-cfrbot` and the README are committed, and the test counts in section 4.
+3. The next step is **three players** (section 8, "NEXT STEP"): settle the five open decisions with the user
+   first (alternatives, trade-offs, recommendation), then write the code in small testable pieces, following
    section 2 (prototype and verify in Python first where it makes sense; hand heavy computations to the
    user's PC as code to run).
 4. When the user reports results, discuss them before moving on, label facts vs hypotheses, and after
