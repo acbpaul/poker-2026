@@ -2,9 +2,13 @@
 //!
 //! One decision, step by step:
 //! 1. Out-of-scope hands go elsewhere: antes or more than two players go to
-//!    the push/fold bot (which falls back to tight-aggressive); an effective
-//!    stack of 10 bb or less at the start of the hand goes to the push/fold
-//!    bot too (the validated solver for that depth); deeper than the
+//!    the push/fold bot (which falls back to tight-aggressive). A SHALLOW hand
+//!    (effective stack at or below the shallow limit, default 10 bb, at the
+//!    start of the hand) uses the solved push/fold table in the two spots it
+//!    covers (small blind's first action, big blind facing a shove); the
+//!    other shallow spots go either to tight-aggressive (the push/fold bot's
+//!    own fallback, the original behaviour) or to the blueprint (see
+//!    `Uncovered`). Deeper than the
 //!    blueprint's stack is a loud error (agreed: it must never happen in the
 //!    formats we test, so silently guessing would hide a setup mistake).
 //! 2. Replay the real actions in the abstract game (`sync`).
@@ -39,8 +43,43 @@ use poker_solver::classes::HandClass;
 use crate::blueprint::Blueprint;
 use crate::sync::{Replay, is_all_in, player_of, replay, start_stacks};
 
-/// At or below this effective stack (big blinds) the push/fold bot plays.
+/// Default shallow limit: at or below this effective stack (big blinds) the
+/// push/fold table plays its spots.
 pub const PUSH_FOLD_LIMIT_BB: f64 = 10.0;
+
+/// Who plays the shallow spots the push/fold table does not cover (for
+/// example the big blind facing a 3 bb open, or anything after a limp).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Uncovered {
+    /// The push/fold bot's own fallback (tight-aggressive). Original behaviour.
+    TightAggressive,
+    /// The 25 bb blueprint, through the usual replay. Why it may be better:
+    /// tight-aggressive folds far too much, and the blueprint already beats it
+    /// at every depth we measured. Measured, not assumed: the arena compares.
+    Blueprint,
+}
+
+/// The two spots the push/fold solution covers (heads-up, preflop):
+/// the small blind's first action, and the big blind facing an all-in.
+fn push_fold_spot(obs: &Observation, legal: &LegalActions) -> bool {
+    if obs.street != poker_core::hand::Street::Preflop {
+        return false;
+    }
+    let opponent = 1 - obs.seat; // heads-up: seats 0 and 1
+    let sb_first = obs.seat == obs.small_blind_seat
+        && obs.actions.is_empty()
+        && legal.fold
+        && legal.raise.is_some();
+    // Facing a shove: the opponent is all-in, OR his raise covers my whole
+    // stack (he is deeper). Same definition as the push/fold bot.
+    let covers_me = obs.to_call() >= obs.stacks[obs.seat];
+    let bb_facing_shove = obs.seat == obs.big_blind_seat
+        && (obs.stacks[opponent] == 0 || covers_me)
+        && obs.to_call() > 0
+        && legal.fold
+        && legal.call.is_some();
+    sb_first || bb_facing_shove
+}
 
 /// How the average strategy is turned into play.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,6 +201,8 @@ pub struct CfrBot {
     fallback: PushFoldBot,
     rng: SplitMix64,
     memory: Option<HandMemory>,
+    shallow_limit_bb: f64,
+    uncovered: Uncovered,
 }
 
 /// Uniform number in [0, 1) from 53 random bits.
@@ -201,7 +242,22 @@ impl CfrBot {
             fallback: PushFoldBot::new(push_fold, seed ^ 0x5EED_F01D),
             rng: SplitMix64::new(seed),
             memory: None,
+            shallow_limit_bb: PUSH_FOLD_LIMIT_BB,
+            uncovered: Uncovered::TightAggressive,
         }
+    }
+
+    /// Changes the shallow limit (big blinds) and who plays the shallow spots
+    /// the push/fold table does not cover. The push/fold bot inside plays its
+    /// table up to 20 bb, so limits above 20 are refused.
+    pub fn with_shallow(mut self, limit_bb: f64, uncovered: Uncovered) -> CfrBot {
+        assert!(
+            (0.0..=20.0).contains(&limit_bb),
+            "shallow limit {limit_bb} bb is outside the push/fold table's 0-20 bb"
+        );
+        self.shallow_limit_bb = limit_bb;
+        self.uncovered = uncovered;
+        self
     }
 
     /// Finds or starts the memory for the hand `obs` belongs to.
@@ -356,14 +412,17 @@ impl Bot for CfrBot {
             let s = m.fingerprint.2;
             s[0].min(s[1]) as f64 / big_blind
         };
-        if effective_bb <= PUSH_FOLD_LIMIT_BB {
+        if effective_bb <= self.shallow_limit_bb {
             let stats = Arc::clone(&self.stats);
             let m = self.memory.as_mut().expect("memory_for set it");
             if !m.shallow {
                 m.shallow = true;
                 bump(&stats.shallow_hands);
             }
-            return self.fallback.act(obs, legal);
+            if self.uncovered == Uncovered::TightAggressive || push_fold_spot(obs, legal) {
+                return self.fallback.act(obs, legal);
+            }
+            // Otherwise: an uncovered shallow spot, played by the blueprint below.
         }
         assert!(
             effective_bb <= stack_bb + 1e-9,
@@ -568,6 +627,65 @@ mod tests {
             s.shallow_hands > 0,
             "blinds rise, so stacks get short: {s:?}"
         );
+    }
+
+    #[test]
+    fn shallow_routing_plays_legal_hands_with_both_options() {
+        let stats = Arc::new(CfrStats::default());
+        for uncovered in [Uncovered::TightAggressive, Uncovered::Blueprint] {
+            for seed in 0..15u64 {
+                let config = TournamentConfig::equal_stacks(
+                    2,
+                    500,
+                    BlindSchedule::classic(),
+                    LevelAdvance::EveryHands(10),
+                    seed,
+                );
+                let mut t = Tournament::new(config).unwrap();
+                let make = |s| -> Box<dyn Bot> {
+                    Box::new(
+                        CfrBot::new(
+                            "cfr",
+                            empty_blueprint(),
+                            dummy_tables(),
+                            Policy::Raw,
+                            Arc::clone(&stats),
+                            s,
+                        )
+                        .with_shallow(15.0, uncovered),
+                    )
+                };
+                let mut bots = vec![make(seed), Box::new(TightAggressive) as Box<dyn Bot>];
+                play_tournament(&mut t, &mut bots).unwrap();
+            }
+        }
+        assert!(stats.snapshot().shallow_hands > 0);
+    }
+
+    #[test]
+    fn push_fold_spots_are_recognised() {
+        let config = HandConfig {
+            small_blind: 50,
+            big_blind: 100,
+            ante: 0,
+        };
+        let mut hand = Hand::new(config, 0, &[1200, 1200], Deck::from_seed(4)).unwrap();
+        let sb = Observation::new(&hand, 0).unwrap();
+        assert!(push_fold_spot(&sb, &hand.legal_actions().unwrap()));
+        hand.apply(Action::Call).unwrap(); // limp: the big blind's option is not covered
+        let bb = Observation::new(&hand, 1).unwrap();
+        assert!(!push_fold_spot(&bb, &hand.legal_actions().unwrap()));
+        let mut hand = Hand::new(config, 0, &[1200, 1200], Deck::from_seed(4)).unwrap();
+        hand.apply(Action::RaiseTo(1200)).unwrap(); // shove: covered
+        let bb = Observation::new(&hand, 1).unwrap();
+        assert!(push_fold_spot(&bb, &hand.legal_actions().unwrap()));
+        // A deeper small blind's raise that covers the big blind is a shove too,
+        // even though the small blind keeps chips behind.
+        let mut hand = Hand::new(config, 0, &[2000, 1200], Deck::from_seed(4)).unwrap();
+        hand.apply(Action::RaiseTo(1200)).unwrap();
+        let bb = Observation::new(&hand, 1).unwrap();
+        assert!(bb.stacks[0] > 0);
+        assert!(push_fold_spot(&bb, &hand.legal_actions().unwrap()));
     }
 
     #[test]

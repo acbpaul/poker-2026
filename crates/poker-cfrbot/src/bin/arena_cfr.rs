@@ -9,6 +9,12 @@
 //!   --threshold T   threshold of the second policy variant (default 0.10)
 //!   --data DIR      folder with the push/fold tables (default data)
 //!   --no-tournaments / --no-cash   skip one format
+//!   --no-threshold  only the raw policy (one variant per checkpoint and shallow setting)
+//!   --shallow LIST  shallow settings to compare, comma-separated LIMIT:WHO, where
+//!                   LIMIT is the push/fold limit in bb and WHO plays the spots the
+//!                   push/fold table does not cover: tag (tight-aggressive, the
+//!                   original) or bp (the blueprint). Default 10:tag. With more than
+//!                   one setting, names get a suffix such as -pf15bp.
 //! Example:
 //!   arena_cfr 200M=runs\b25potagg\latest.bin 100M=runs\b25potagg\ckpt_100000800.bin
 //!
@@ -23,7 +29,10 @@
 //! tournaments and the same cash deals (common random numbers: differences
 //! between opponents are not blurred by different card luck).
 //!
-//! Writes arena_cfr_tournaments.csv, arena_cfr_cash.csv and arena_cfr_stats.csv
+//! Writes arena_cfr_tournaments.csv, arena_cfr_cash.csv, arena_cfr_stats.csv and
+//! arena_cfr_pairs.csv (one row per duplicate tournament pair; every matchup uses
+//! the same pair seeds, so two variants can be compared PAIR BY PAIR against the
+//! same opponent, which is much more precise than comparing their two intervals)
 //! (the CfrBot counters per matchup and format, e.g. how often a hand became
 //! "detached").
 
@@ -37,7 +46,7 @@ use poker_arena::{
 };
 use poker_bots::PushFoldTables;
 use poker_cfrbot::bot::StatsSnapshot;
-use poker_cfrbot::{Blueprint, CfrBot, CfrStats, Policy};
+use poker_cfrbot::{Blueprint, CfrBot, CfrStats, Policy, Uncovered};
 use poker_core::bot::Bot;
 use poker_core::tournament::Speed;
 
@@ -49,6 +58,8 @@ struct Options {
     data: PathBuf,
     tournaments: bool,
     cash: bool,
+    threshold_variant: bool,
+    shallow: Vec<(f64, Uncovered)>,
     checkpoints: Vec<(String, PathBuf)>,
 }
 
@@ -61,6 +72,8 @@ fn parse_args() -> Result<Options, String> {
         data: PathBuf::from("data"),
         tournaments: true,
         cash: true,
+        threshold_variant: true,
+        shallow: vec![(10.0, Uncovered::TightAggressive)],
         checkpoints: Vec::new(),
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -95,6 +108,14 @@ fn parse_args() -> Result<Options, String> {
             }
             "--no-tournaments" => o.tournaments = false,
             "--no-cash" => o.cash = false,
+            "--no-threshold" => o.threshold_variant = false,
+            "--shallow" => {
+                o.shallow = value(i)?
+                    .split(',')
+                    .map(parse_shallow)
+                    .collect::<Result<_, _>>()?;
+                i += 1;
+            }
             _ => {
                 let (name, path) = a
                     .split_once('=')
@@ -110,12 +131,30 @@ fn parse_args() -> Result<Options, String> {
     Ok(o)
 }
 
+/// "15:bp" -> (15.0, Blueprint).
+fn parse_shallow(spec: &str) -> Result<(f64, Uncovered), String> {
+    let (limit, who) = spec
+        .split_once(':')
+        .ok_or(format!("--shallow expects LIMIT:WHO, got {spec}"))?;
+    let limit: f64 = limit.parse().map_err(|e| format!("{spec}: {e}"))?;
+    let who = match who {
+        "tag" => Uncovered::TightAggressive,
+        "bp" => Uncovered::Blueprint,
+        _ => return Err(format!("{spec}: WHO must be tag or bp")),
+    };
+    if !(0.0..=20.0).contains(&limit) {
+        return Err(format!("{spec}: the push/fold table covers 0-20 bb"));
+    }
+    Ok((limit, who))
+}
+
 /// One CfrBot contestant recipe: blueprint + policy + display name.
 #[derive(Clone)]
 struct Variant {
     name: String,
     blueprint: Arc<Blueprint>,
     policy: Policy,
+    shallow: (f64, Uncovered),
 }
 
 impl Variant {
@@ -131,16 +170,19 @@ impl Variant {
             Arc::clone(tables),
             Arc::clone(stats),
         );
-        let (policy, bot_name) = (self.policy, name.to_string());
+        let (policy, bot_name, shallow) = (self.policy, name.to_string(), self.shallow);
         Contestant::new(name, move |seed| -> Box<dyn Bot> {
-            Box::new(CfrBot::new(
-                &bot_name,
-                Arc::clone(&blueprint),
-                Arc::clone(&tables),
-                policy,
-                Arc::clone(&stats),
-                seed,
-            ))
+            Box::new(
+                CfrBot::new(
+                    &bot_name,
+                    Arc::clone(&blueprint),
+                    Arc::clone(&tables),
+                    policy,
+                    Arc::clone(&stats),
+                    seed,
+                )
+                .with_shallow(shallow.0, shallow.1),
+            )
         })
     }
 }
@@ -226,16 +268,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             25.0,
             "arena_cfr tests 25 bb blueprints"
         );
-        variants.push(Variant {
-            name: name.clone(),
-            blueprint: Arc::clone(&blueprint),
-            policy: Policy::Raw,
-        });
-        variants.push(Variant {
-            name: format!("{name}-t{:02}", (o.threshold * 100.0).round() as u32),
-            blueprint,
-            policy: Policy::Threshold(o.threshold),
-        });
+        let mut policies = vec![(name.clone(), Policy::Raw)];
+        if o.threshold_variant {
+            policies.push((
+                format!("{name}-t{:02}", (o.threshold * 100.0).round() as u32),
+                Policy::Threshold(o.threshold),
+            ));
+        }
+        for (base, policy) in policies {
+            for &shallow in &o.shallow {
+                let suffix = if o.shallow.len() > 1 {
+                    let who = match shallow.1 {
+                        Uncovered::TightAggressive => "tag",
+                        Uncovered::Blueprint => "bp",
+                    };
+                    format!("-pf{}{who}", shallow.0)
+                } else {
+                    String::new()
+                };
+                variants.push(Variant {
+                    name: format!("{base}{suffix}"),
+                    blueprint: Arc::clone(&blueprint),
+                    policy,
+                    shallow,
+                });
+            }
+        }
     }
 
     let existing_names: Vec<String> = roster_with_push_fold(&o.data)?
@@ -270,6 +328,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let mut tour_rows: Vec<Matchup> = Vec::new();
+    let mut pair_rows = String::from("bot_a,bot_b,pair,seed,a_wins,hands_a_first,hands_b_first\n");
     let mut cash_rows: Vec<CashResult> = Vec::new();
     let mut stats_rows: Vec<StatsRow> = Vec::new();
     let started = Instant::now();
@@ -301,6 +360,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     },
                 )?;
                 let m = report.matchups[0].clone();
+                for (k, rec) in report.records.iter().enumerate() {
+                    let r = &rec.result;
+                    pair_rows.push_str(&format!(
+                        "{},{},{k},{},{},{},{}\n",
+                        rec.bot_a, rec.bot_b, r.seed, r.a_wins, r.hands_a_first, r.hands_b_first
+                    ));
+                }
                 println!(
                     "tournament  {:<14} vs {:<18} {:5.1}% [{:4.1}, {:4.1}]  ({:.0} hands/game, {:.1}s)",
                     m.bot_a,
@@ -346,8 +412,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write("arena_cfr_tournaments.csv", tournaments_csv(&tour_rows))?;
     std::fs::write("arena_cfr_cash.csv", cash_csv(&cash_rows))?;
     std::fs::write("arena_cfr_stats.csv", stats_csv(&stats_rows))?;
+    std::fs::write("arena_cfr_pairs.csv", pair_rows)?;
     println!(
-        "\n(+- is two standard errors; [..] is the 95% Wilson interval)\nwrote arena_cfr_tournaments.csv, arena_cfr_cash.csv, arena_cfr_stats.csv in {:.0}s",
+        "\n(+- is two standard errors; [..] is the 95% Wilson interval)\nwrote arena_cfr_tournaments.csv, arena_cfr_cash.csv, arena_cfr_stats.csv, arena_cfr_pairs.csv in {:.0}s",
         started.elapsed().as_secs_f64()
     );
     Ok(())

@@ -17,4 +17,4 @@ pub mod sync;
 pub mod translate;
 
 pub use blueprint::Blueprint;
-pub use bot::{CfrBot, CfrStats, Policy};
+pub use bot::{CfrBot, CfrStats, Policy, Uncovered};
