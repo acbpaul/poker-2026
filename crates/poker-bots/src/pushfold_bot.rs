@@ -92,8 +92,17 @@ fn covered_spot(obs: &Observation, legal: &LegalActions) -> Option<Spot> {
         }
     }
     if obs.seat == obs.big_blind_seat && opponent == obs.small_blind_seat {
-        // The small blind is all-in and I must pay to continue.
-        if obs.stacks[opponent] == 0 && obs.to_call() > 0 && legal.fold && legal.call.is_some() {
+        // The small blind shoved: either he is all-in, or he is the deeper
+        // stack and his raise covers everything I have (calling puts ME
+        // all-in). Both are the push/fold game's "call or fold an all-in";
+        // checking only "he has no chips left" missed the second case, which
+        // happens in about half of all tournament hands (unequal stacks).
+        let covers_me = obs.to_call() >= obs.stacks[obs.seat];
+        if (obs.stacks[opponent] == 0 || covers_me)
+            && obs.to_call() > 0
+            && legal.fold
+            && legal.call.is_some()
+        {
             return Some(Spot::BigBlindFacingShove);
         }
     }
@@ -285,6 +294,28 @@ mod tests {
         };
         assert_eq!(play("As Ad"), Action::Call);
         assert_eq!(play("7c 2d"), Action::Fold);
+    }
+
+    #[test]
+    fn a_deeper_small_blinds_shove_that_covers_me_uses_the_table() {
+        // The small blind has 1500, the big blind 1000. Shoving puts the big
+        // blind all-in but leaves the small blind 500 chips, so "the opponent
+        // has no chips left" is false; it is still the push/fold game's
+        // call-or-fold spot. The table calls only aces: kings must FOLD here.
+        // (The tight-aggressive fallback would call kings, which is how the
+        // old check gave itself away.)
+        let play = |hole: &str| {
+            let mut hand = heads_up([1500, 1000], "Qs Qd", hole);
+            hand.apply(Action::RaiseTo(1000)).unwrap();
+            decision(&mut bot(), &hand)
+        };
+        assert_eq!(play("As Ad"), Action::Call);
+        assert_eq!(play("Ks Kd"), Action::Fold);
+        assert_eq!(
+            play("Ks Kd"),
+            Action::Fold,
+            "deterministic for a pure strategy"
+        );
     }
 
     #[test]
