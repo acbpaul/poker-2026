@@ -21,6 +21,16 @@
 //!    abstract action, and turn it into a real action sized from the REAL pot
 //!    and bets (agreed design: the abstract state stays at 25 bb for lookups).
 //!
+//! Optional second blueprint (`with_small_blueprint`): a blueprint trained at a
+//! shallower stack (for example 15 bb) plays the hands whose effective stack at
+//! the start is at or below a switch point (for example 20 bb); the main
+//! blueprint plays the deeper ones. The choice is made once per hand. The
+//! small blueprint may play hands slightly DEEPER than it was trained for
+//! (16-20 bb with a 15 bb blueprint): that is fine mechanically, because a
+//! real all-in is always read as the abstract all-in and our own all-in is
+//! always the real one; whether it is fine strategically is what the arena
+//! measures.
+//!
 //! Every fallback is counted in `CfrStats`, which the arena prints, so we can
 //! see how often each one happens instead of guessing.
 
@@ -145,6 +155,8 @@ pub struct CfrStats {
     pub detached_decisions: AtomicU64,
     /// Decisions at infosets that training never visited.
     pub unseen_infosets: AtomicU64,
+    /// Hands played with the small (shallow) blueprint.
+    pub small_blueprint_hands: AtomicU64,
     /// Own raises the real sizing turned into all-in (2/3 rule or a cap) when
     /// the abstract action was a smaller raise.
     pub forced_all_in: AtomicU64,
@@ -156,6 +168,7 @@ pub struct StatsSnapshot {
     pub hands: u64,
     pub decisions: u64,
     pub shallow_hands: u64,
+    pub small_blueprint_hands: u64,
     pub detached_hands: u64,
     pub detached_decisions: u64,
     pub unseen_infosets: u64,
@@ -169,6 +182,7 @@ impl CfrStats {
             hands: g(&self.hands),
             decisions: g(&self.decisions),
             shallow_hands: g(&self.shallow_hands),
+            small_blueprint_hands: g(&self.small_blueprint_hands),
             detached_hands: g(&self.detached_hands),
             detached_decisions: g(&self.detached_decisions),
             unseen_infosets: g(&self.unseen_infosets),
@@ -191,6 +205,7 @@ struct HandMemory {
     own: Vec<Option<AbsAction>>,
     detached: bool,
     shallow: bool,
+    small_counted: bool,
 }
 
 pub struct CfrBot {
@@ -203,6 +218,9 @@ pub struct CfrBot {
     memory: Option<HandMemory>,
     shallow_limit_bb: f64,
     uncovered: Uncovered,
+    /// Shallow blueprint and the switch point (bb): used when the effective
+    /// stack at the start of the hand is at or below the switch.
+    small: Option<(Arc<Blueprint>, f64)>,
 }
 
 /// Uniform number in [0, 1) from 53 random bits.
@@ -244,7 +262,23 @@ impl CfrBot {
             memory: None,
             shallow_limit_bb: PUSH_FOLD_LIMIT_BB,
             uncovered: Uncovered::TightAggressive,
+            small: None,
         }
+    }
+
+    /// Adds a shallow blueprint, used for hands whose effective stack at the
+    /// start is at or below `switch_bb`; the main blueprint plays the rest.
+    pub fn with_small_blueprint(mut self, small: Arc<Blueprint>, switch_bb: f64) -> CfrBot {
+        assert!(
+            small.stack_bb() < self.blueprint.stack_bb(),
+            "the small blueprint must be shallower than the main one"
+        );
+        assert!(
+            switch_bb >= small.stack_bb() && switch_bb < self.blueprint.stack_bb(),
+            "switch {switch_bb} bb must lie between the two blueprints' stacks"
+        );
+        self.small = Some((small, switch_bb));
+        self
     }
 
     /// Changes the shallow limit (big blinds) and who plays the shallow spots
@@ -282,6 +316,7 @@ impl CfrBot {
                 own: Vec::new(),
                 detached: false,
                 shallow: false,
+                small_counted: false,
             });
         }
         let m = self.memory.as_mut().expect("set above");
@@ -297,7 +332,7 @@ impl CfrBot {
     }
 
     fn infoset_key(
-        &self,
+        bp: &Blueprint,
         obs: &Observation,
         state: &poker_abstraction::betting::BettingState,
     ) -> HoldemKey {
@@ -305,13 +340,11 @@ impl CfrBot {
             HandClass::from_cards(obs.hole).index()
         } else {
             let strengths = BoardStrengths::new(&obs.board);
-            self.blueprint
-                .scheme()
-                .bucket(obs.hole, &obs.board, &strengths)
+            bp.scheme().bucket(obs.hole, &obs.board, &strengths)
         };
         HoldemKey {
             bucket: bucket as u16,
-            betting: history_key(state, self.blueprint.mode()),
+            betting: history_key(state, bp.mode()),
         }
     }
 }
@@ -404,7 +437,6 @@ impl Bot for CfrBot {
         }
         bump(&self.stats.decisions);
         let stack_bb = self.blueprint.stack_bb();
-        let cfg = self.blueprint.betting_config();
         let big_blind = obs.config.big_blind as f64;
 
         let effective_bb = {
@@ -430,6 +462,23 @@ impl Bot for CfrBot {
             self.name
         );
 
+        // Which blueprint plays this hand (fixed for the whole hand, because the
+        // effective stack is taken at its start).
+        let bp: Arc<Blueprint> = match &self.small {
+            Some((small, switch)) if effective_bb <= *switch => {
+                let small = Arc::clone(small);
+                let stats = Arc::clone(&self.stats);
+                let m = self.memory.as_mut().expect("memory_for set it");
+                if !m.small_counted {
+                    m.small_counted = true;
+                    bump(&stats.small_blueprint_hands);
+                }
+                small
+            }
+            _ => Arc::clone(&self.blueprint),
+        };
+        let cfg = bp.betting_config();
+
         let m = self.memory.as_ref().expect("memory_for set it");
         let replayed = replay(obs, cfg, &m.draws, &m.own);
         let state = match replayed {
@@ -447,8 +496,8 @@ impl Bot for CfrBot {
         debug_assert_eq!(state.to_act(), player_of(obs, obs.seat));
 
         let menu = state.legal_actions();
-        let key = self.infoset_key(obs, &state);
-        let probs = match self.blueprint.strategy(&key) {
+        let key = Self::infoset_key(&bp, obs, &state);
+        let probs = match bp.strategy(&key) {
             Some(avg) => {
                 assert_eq!(
                     avg.len(),
@@ -493,9 +542,13 @@ mod tests {
     /// An empty blueprint: every infoset unseen, so the bot plays uniformly
     /// over the abstract menu. Perfect for exercising every code path.
     fn empty_blueprint() -> Arc<Blueprint> {
+        empty_blueprint_at(25.0)
+    }
+
+    fn empty_blueprint_at(stack_bb: f64) -> Arc<Blueprint> {
         Arc::new(Blueprint::from_checkpoint(Checkpoint {
             config: RunConfig {
-                stack_bb: 25.0,
+                stack_bb,
                 mode: HistoryMode::PotAndAggressor,
                 flop_tiers: 16,
                 turn_tiers: 16,
@@ -660,6 +713,54 @@ mod tests {
             }
         }
         assert!(stats.snapshot().shallow_hands > 0);
+    }
+
+    #[test]
+    fn a_small_blueprint_plays_the_shallow_hands() {
+        let stats = Arc::new(CfrStats::default());
+        for seed in 0..15u64 {
+            let config = TournamentConfig::equal_stacks(
+                2,
+                500,
+                BlindSchedule::classic(),
+                LevelAdvance::EveryHands(10),
+                seed,
+            );
+            let mut t = Tournament::new(config).unwrap();
+            let make = |s| -> Box<dyn Bot> {
+                Box::new(
+                    CfrBot::new(
+                        "cfr",
+                        empty_blueprint(),
+                        dummy_tables(),
+                        Policy::Raw,
+                        Arc::clone(&stats),
+                        s,
+                    )
+                    .with_shallow(10.0, Uncovered::Blueprint)
+                    .with_small_blueprint(empty_blueprint_at(15.0), 20.0),
+                )
+            };
+            let mut bots = vec![make(seed), Box::new(Shover) as Box<dyn Bot>];
+            play_tournament(&mut t, &mut bots).unwrap();
+        }
+        let s = stats.snapshot();
+        assert!(s.small_blueprint_hands > 0, "{s:?}");
+        assert!(s.small_blueprint_hands < s.hands, "{s:?}");
+    }
+
+    #[test]
+    #[should_panic(expected = "between the two blueprints")]
+    fn the_switch_must_lie_between_the_two_stacks() {
+        let _ = CfrBot::new(
+            "cfr",
+            empty_blueprint(),
+            dummy_tables(),
+            Policy::Raw,
+            Arc::new(CfrStats::default()),
+            1,
+        )
+        .with_small_blueprint(empty_blueprint_at(15.0), 12.0);
     }
 
     #[test]

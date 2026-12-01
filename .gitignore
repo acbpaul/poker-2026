@@ -8,3 +8,4 @@ runs/
 poker-usp/
 preflop*.txt
 root_*.csv
+depth_split_*.csv

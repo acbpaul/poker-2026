@@ -15,6 +15,11 @@
 //!                   push/fold table does not cover: tag (tight-aggressive, the
 //!                   original) or bp (the blueprint). Default 10:tag. With more than
 //!                   one setting, names get a suffix such as -pf15bp.
+//!   --small CKPT    a shallower blueprint (e.g. trained at 15 bb): every variant is
+//!                   played both without it and with it (suffix +bNN, NN = its stack)
+//!   --switch S      with --small: use it when the effective stack at the start of
+//!                   the hand is at or below S bb (default 20)
+//!   --small-only    with --small: only the variants that use it
 //! Example:
 //!   arena_cfr 200M=runs\b25potagg\latest.bin 100M=runs\b25potagg\ckpt_100000800.bin
 //!
@@ -60,6 +65,9 @@ struct Options {
     cash: bool,
     threshold_variant: bool,
     shallow: Vec<(f64, Uncovered)>,
+    small: Option<PathBuf>,
+    switch_bb: f64,
+    small_only: bool,
     checkpoints: Vec<(String, PathBuf)>,
 }
 
@@ -74,6 +82,9 @@ fn parse_args() -> Result<Options, String> {
         cash: true,
         threshold_variant: true,
         shallow: vec![(10.0, Uncovered::TightAggressive)],
+        small: None,
+        switch_bb: 20.0,
+        small_only: false,
         checkpoints: Vec::new(),
     };
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -109,6 +120,15 @@ fn parse_args() -> Result<Options, String> {
             "--no-tournaments" => o.tournaments = false,
             "--no-cash" => o.cash = false,
             "--no-threshold" => o.threshold_variant = false,
+            "--small-only" => o.small_only = true,
+            "--small" => {
+                o.small = Some(PathBuf::from(value(i)?));
+                i += 1;
+            }
+            "--switch" => {
+                o.switch_bb = value(i)?.parse().map_err(|e| format!("{a}: {e}"))?;
+                i += 1;
+            }
             "--shallow" => {
                 o.shallow = value(i)?
                     .split(',')
@@ -155,6 +175,7 @@ struct Variant {
     blueprint: Arc<Blueprint>,
     policy: Policy,
     shallow: (f64, Uncovered),
+    small: Option<(Arc<Blueprint>, f64)>,
 }
 
 impl Variant {
@@ -171,18 +192,21 @@ impl Variant {
             Arc::clone(stats),
         );
         let (policy, bot_name, shallow) = (self.policy, name.to_string(), self.shallow);
+        let small = self.small.clone();
         Contestant::new(name, move |seed| -> Box<dyn Bot> {
-            Box::new(
-                CfrBot::new(
-                    &bot_name,
-                    Arc::clone(&blueprint),
-                    Arc::clone(&tables),
-                    policy,
-                    Arc::clone(&stats),
-                    seed,
-                )
-                .with_shallow(shallow.0, shallow.1),
+            let bot = CfrBot::new(
+                &bot_name,
+                Arc::clone(&blueprint),
+                Arc::clone(&tables),
+                policy,
+                Arc::clone(&stats),
+                seed,
             )
+            .with_shallow(shallow.0, shallow.1);
+            match &small {
+                Some((bp, switch)) => Box::new(bot.with_small_blueprint(Arc::clone(bp), *switch)),
+                None => Box::new(bot),
+            }
         })
     }
 }
@@ -204,19 +228,20 @@ struct StatsRow {
 
 fn stats_csv(rows: &[StatsRow]) -> String {
     let mut out = String::from(
-        "format,bot,opponent,hands,decisions,shallow_hands,detached_hands,detached_rate,detached_decisions,unseen_infosets,forced_all_in\n",
+        "format,bot,opponent,hands,decisions,shallow_hands,small_blueprint_hands,detached_hands,detached_rate,detached_decisions,unseen_infosets,forced_all_in\n",
     );
     for r in rows {
         let s = r.s;
         let rate = s.detached_hands as f64 / s.hands.max(1) as f64;
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{:.5},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{:.5},{},{},{}\n",
             r.format,
             r.bot,
             r.opponent,
             s.hands,
             s.decisions,
             s.shallow_hands,
+            s.small_blueprint_hands,
             s.detached_hands,
             rate,
             s.detached_decisions,
@@ -251,7 +276,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let o = parse_args().map_err(|e| format!("{e}\n(see the usage at the top of arena_cfr.rs)"))?;
     let tables = Arc::new(PushFoldTables::load(&o.data)?);
 
-    // Two variants per checkpoint.
+    let small_bp: Option<Arc<Blueprint>> = match &o.small {
+        Some(path) => {
+            let bp = Blueprint::load(path)?;
+            println!(
+                "small blueprint: {} ({} iterations, {} infosets, {} bb), used at or below {} bb",
+                path.display(),
+                bp.iterations(),
+                bp.len(),
+                bp.stack_bb(),
+                o.switch_bb
+            );
+            Some(Arc::new(bp))
+        }
+        None => None,
+    };
+    if o.small_only && small_bp.is_none() {
+        return Err("--small-only needs --small".into());
+    }
+
+    // Variants per checkpoint: policies x shallow settings x (with/without small).
     let mut variants = Vec::new();
     for (name, path) in &o.checkpoints {
         let blueprint = Arc::new(Blueprint::load(Path::new(path))?);
@@ -286,12 +330,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 } else {
                     String::new()
                 };
-                variants.push(Variant {
-                    name: format!("{base}{suffix}"),
-                    blueprint: Arc::clone(&blueprint),
-                    policy,
-                    shallow,
-                });
+                if !o.small_only {
+                    variants.push(Variant {
+                        name: format!("{base}{suffix}"),
+                        blueprint: Arc::clone(&blueprint),
+                        policy,
+                        shallow,
+                        small: None,
+                    });
+                }
+                if let Some(small) = &small_bp {
+                    variants.push(Variant {
+                        name: format!("{base}{suffix}+b{}", small.stack_bb()),
+                        blueprint: Arc::clone(&blueprint),
+                        policy,
+                        shallow,
+                        small: Some((Arc::clone(small), o.switch_bb)),
+                    });
+                }
             }
         }
     }

@@ -64,6 +64,15 @@ version = "0.1.0"
 [[package]]
 name = "poker-cfrbot"
 version = "0.1.0"
+dependencies = [
+ "poker-abstraction",
+ "poker-arena",
+ "poker-bots",
+ "poker-cfr",
+ "poker-core",
+ "poker-holdem",
+ "poker-solver",
+]
 
 [[package]]
 name = "poker-core"
