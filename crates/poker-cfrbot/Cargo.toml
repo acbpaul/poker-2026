@@ -4,3 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+poker-core = { path = "../poker-core" }
+poker-solver = { path = "../poker-solver" }
+poker-abstraction = { path = "../poker-abstraction" }
+poker-cfr = { path = "../poker-cfr" }
+poker-holdem = { path = "../poker-holdem" }
+poker-bots = { path = "../poker-bots" }
+poker-arena = { path = "../poker-arena" }
